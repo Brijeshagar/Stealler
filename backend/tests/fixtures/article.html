@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Preserving useful knowledge</title>
+<link rel="canonical" href="/articles/knowledge">
+<meta name="description" content="A practical guide to keeping original research text.">
+<meta property="article:published_time" content="2026-01-15T09:00:00Z">
+</head><body>
+<nav><a href="/">Home</a><a href="/ads">Advertisements</a></nav>
+<article>
+<h1>Preserving useful knowledge</h1>
+<p>Researchers collect ideas from many different sources. Preserving the original article text lets them return to the evidence and check a claim, even when their understanding of the topic changes over time. Useful tools retain the context surrounding each observation.</p>
+<h2>Store the evidence</h2>
+<p>A lossless compressor changes how bytes are represented without changing their meaning. After decompression, every meaningful paragraph should still be present. This includes café, Ελληνικά, 日本語, and mathematical notation such as x &lt; y.</p>
+<pre><code>def preserve(text):
+    if text:
+        return text + "\n"
+    return ""
+</code></pre>
+<h2>Connect the sources</h2>
+<p>Several websites can publish identical text. They still have different addresses and publication histories, so a shared content record must not erase those origins. When a page changes, retain the earlier version and keep the new content as another version.</p>
+<table><tr><th>Method</th><th>Preserves text</th></tr><tr><td>Lossless compression</td><td>Yes</td></tr></table>
+<p>Verification is essential: decode the stored bytes and compare them with the exact normalized text before considering an operation successful. Content hashes also help detect corruption and accidental changes to historical information.</p>
+</article>
+<script>throw new Error('This must never execute');</script>
+<footer>Copyright example publisher</footer>
+</body></html>
