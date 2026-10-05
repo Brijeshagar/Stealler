@@ -34,6 +34,31 @@ def test_understanding_precedes_retrieval_and_grounded_answer(service):
     assert result.diagnostics["corpus_fingerprint"] and result.diagnostics["prompt_version"]
 
 
+def test_exact_quote_selection_uses_python_mapped_source_span(service):
+    def select_exact_evidence(request):
+        evidence = json.loads(request.user)["untrusted_evidence"][0]
+        option = evidence["quote_options"][0]
+        return {"claims": [{"text": "The source describes Python learning.",
+                            "evidence": [{"citation_id": option["citation_id"]}]}],
+                "insufficient_evidence": False, "uncertainty": "One source; not independently verified."}
+
+    pipeline, _ = make_pipeline(service, FakeLLM(INTERPRETATION, select_exact_evidence))
+    result = pipeline.ask(RetrievalQuery(text="Python learning"))
+    assert result.success and result.sources[0].quote in result.retrieved_context[0].text
+    assert result.sources[0].quote == "Python helps people learn programming."
+
+
+def test_invented_quote_option_id_is_rejected(service):
+    pipeline, _ = make_pipeline(service, FakeLLM(
+        INTERPRETATION,
+        {"claims": [{"text": "Unsupported attribution.", "evidence": [{"citation_id": "E1Q999"}] }],
+         "insufficient_evidence": False, "uncertainty": "One source; not independently verified."},
+    ))
+    result = pipeline.ask(RetrievalQuery(text="Python learning"))
+    assert not result.success and result.error_code == "invalid_citations"
+    assert result.sources == []
+
+
 @pytest.mark.parametrize("interpretation", ["not json", {}, {**INTERPRETATION, "task_type": "invented"},
                                           {**INTERPRETATION, "extra": "forbidden"},
                                           IntelligenceError("llm_unavailable", "Not running")])

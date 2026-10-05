@@ -7,13 +7,11 @@ import os
 from pathlib import Path
 
 from app.core.errors import SteallerError
-from app.db.database import Database
-from app.domain.sources import SourceService
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Index, search, or ask questions about locally stored knowledge.")
-    parser.add_argument("command", choices=["index", "search", "ask"])
+    parser = argparse.ArgumentParser(description="Index, search, answer questions, or generate, evaluate, and rank grounded ideas.")
+    parser.add_argument("command", choices=["index", "search", "ask", "ideas", "evaluate", "rank"])
     parser.add_argument("question", nargs="?")
     parser.add_argument("--path", type=Path, default=Path("data/stealler.db"))
     parser.add_argument("--index-path", type=Path)
@@ -27,35 +25,49 @@ def main() -> int:
     parser.add_argument("--ollama-model", default=os.environ.get("STEALLER_OLLAMA_MODEL"))
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--output-tokens", type=int, help="Ollama response token limit (defaults to 3000 for rank, 1800 otherwise)")
     parser.add_argument("--output", type=Path, help="Optionally save a new JSON run record; existing files are never overwritten")
     args = parser.parse_args()
     if args.command != "index" and not args.question:
-        parser.error("search and ask require a question")
-    if args.command == "ask" and not args.ollama_model:
-        parser.error("ask requires --ollama-model or STEALLER_OLLAMA_MODEL")
-    database = Database(args.path)
+        parser.error("search, ask, ideas, evaluate, and rank require a question")
+    if args.command in {"ask", "ideas", "evaluate", "rank"} and not args.ollama_model:
+        parser.error(f"{args.command} requires --ollama-model or STEALLER_OLLAMA_MODEL")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    runtime = None
     try:
-        from app.llm.providers import OllamaConfig, OllamaProvider
-        from app.retrieval.answering import AnswerService
+        from app.retrieval.runtime import IntelligenceRuntimeConfig, create_intelligence_runtime
+        from app.retrieval.contracts import RankingWeights
         from app.retrieval.contracts import RetrievalQuery
-        from app.retrieval.embeddings import SentenceTransformerEmbeddings
-        from app.retrieval.semantic import SemanticRetriever
 
         query = RetrievalQuery(text=args.question, top_k=args.top_k, min_score=args.min_score) if args.question else None
-        config = OllamaConfig(model=args.ollama_model, base_url=args.ollama_url, timeout_seconds=args.timeout) if args.command == "ask" else None
-        database.initialize()
-        embedding = SentenceTransformerEmbeddings(args.embedding_model, revision=args.embedding_revision,
-                                                  allow_download=args.allow_model_download, cache_folder=args.model_cache)
-        retriever = SemanticRetriever(SourceService(database), embedding,
-                                      cache_path=args.index_path or database.path.with_suffix(".semantic.npz"))
-        index = retriever.prepare(rebuild=args.rebuild)
+        output_tokens = args.output_tokens if args.output_tokens is not None else (3000 if args.command == "rank" else 1800)
+        runtime = create_intelligence_runtime(IntelligenceRuntimeConfig(
+            database_path=args.path,
+            index_path=args.index_path,
+            embedding_model=args.embedding_model,
+            embedding_revision=args.embedding_revision,
+            model_cache=Path(args.model_cache),
+            allow_model_download=args.allow_model_download,
+            ollama_model=args.ollama_model if args.command in {"ask", "ideas", "evaluate", "rank"} else None,
+            ollama_url=args.ollama_url,
+            timeout_seconds=args.timeout,
+            output_tokens=output_tokens,
+        ))
         if args.command == "index":
-            data, exit_code = {"success": True, **index}, 0
+            data, exit_code = {"success": True, **runtime.index_info}, 0
         elif args.command == "search":
-            data, exit_code = retriever.retrieve(query).model_dump(mode="json"), 0
+            data, exit_code = runtime.retriever.retrieve(query).model_dump(mode="json"), 0
+        elif args.command == "ask":
+            result = runtime.answer_service.ask(query)
+            data, exit_code = result.model_dump(mode="json"), 0 if result.success else 1
+        elif args.command == "ideas":
+            result = runtime.idea_generation_service.generate(query)
+            data, exit_code = result.model_dump(mode="json"), 0 if result.success else 1
+        elif args.command == "evaluate":
+            result = runtime.idea_evaluation_pipeline.evaluate_request(query)
+            data, exit_code = result.model_dump(mode="json"), 0 if result.success else 1
         else:
-            result = AnswerService(retriever, OllamaProvider(config)).ask(query)
+            result = runtime.rank(query, RankingWeights())
             data, exit_code = result.model_dump(mode="json"), 0 if result.success else 1
         output = json.dumps(data, ensure_ascii=True, indent=2)
         if args.output:
@@ -71,7 +83,8 @@ def main() -> int:
                           "error": str(error) if isinstance(error, SteallerError) else "Invalid configuration, unavailable storage, or output file already exists."}))
         return 1
     finally:
-        database.dispose()
+        if runtime is not None:
+            runtime.close()
 
 
 if __name__ == "__main__":

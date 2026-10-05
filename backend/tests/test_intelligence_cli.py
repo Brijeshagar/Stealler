@@ -6,6 +6,8 @@ import pytest
 
 from app.retrieval.cli import main
 from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document, answer_from_evidence
+from tests.test_idea_evaluation import evaluate_ideas
+from tests.test_idea_generation import diverse_ideas
 
 
 def test_cli_index_search_and_answer(service, database, monkeypatch, capsys):
@@ -22,6 +24,39 @@ def test_cli_index_search_and_answer(service, database, monkeypatch, capsys):
             assert main() == 0
         result = json.loads(capsys.readouterr().out)
         assert result["status"] == "answered" and result["sources"][0]["document_id"] == completed.document.id
+
+
+def test_cli_generates_grounded_ideas(service, database, monkeypatch, capsys):
+    add_document(service)
+    add_document(service, "Python libraries automate repeated data cleanup and reporting tasks.",
+                 url="https://example.com/python-tools")
+    monkeypatch.setattr(sys, "argv", ["stealler-ask", "ideas", "Generate useful ideas from Python knowledge",
+                                       "--ollama-model", "test", "--path", str(database.path)])
+    with patch("app.retrieval.embeddings.SentenceTransformerEmbeddings", return_value=FakeEmbedding()):
+        with patch("app.llm.providers.OllamaProvider", return_value=FakeLLM(INTERPRETATION, diverse_ideas)):
+            assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "generated" and len(result["ideas"]) == 3
+
+
+def test_cli_ranks_grounded_ideas_with_complete_provider_output_budget(service, database, monkeypatch, capsys):
+    add_document(service, "Python educators use small examples to teach programming concepts.")
+    add_document(service, "Python libraries automate repeated data cleanup and reporting tasks.",
+                 url="https://example.com/python-tools")
+    monkeypatch.setattr(sys, "argv", ["stealler-ask", "rank", "Generate learning ideas from Python knowledge",
+                                       "--ollama-model", "test", "--path", str(database.path)])
+    configs = []
+
+    def provider(config):
+        configs.append(config)
+        return FakeLLM(INTERPRETATION, diverse_ideas, evaluate_ideas)
+
+    with patch("app.retrieval.embeddings.SentenceTransformerEmbeddings", return_value=FakeEmbedding()):
+        with patch("app.llm.providers.OllamaProvider", side_effect=provider):
+            assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "ranked" and len(result["ranked_ideas"]) == 3
+    assert configs[0].output_tokens == 3000
 
 
 @pytest.mark.parametrize("arguments", [["ask", "Question"], ["ask", "--ollama-model", "test"], ["search"]])

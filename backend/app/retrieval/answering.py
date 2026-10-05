@@ -7,12 +7,12 @@ import time
 
 from pydantic import ValidationError
 
-from app.llm.prompts import PROMPT_VERSION, answer_request, understanding_request
+from app.llm.prompts import PROMPT_VERSION, answer_request, parse_answer_draft, understanding_request
 from app.llm.providers import LLMProvider
 from app.core.types import SourceType
 from app.core.youtube_urls import parse_youtube_url
 from app.retrieval.contracts import (
-    AnswerDraft, AnswerResult, CitedSource, IntelligenceError, QueryInterpretation, RetrievalQuery, Retriever,
+    AnswerResult, CitedSource, IntelligenceError, QueryInterpretation, RetrievalQuery, Retriever,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ class AnswerService:
                     answer="The stored knowledge does not contain enough relevant evidence to answer this question.",
                     interpretation=interpretation, warnings=warnings, diagnostics=diagnostics,
                 )
-            draft = AnswerDraft.model_validate_json(self.llm.generate(answer_request(query.text, interpretation, context)))
+            draft = parse_answer_draft(self.llm.generate(answer_request(query.text, interpretation, context)), context)
             available = {f"E{index}": chunk for index, chunk in enumerate(context, 1)}
             cited: dict[tuple[str, str], CitedSource] = {}
             statements = []

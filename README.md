@@ -136,8 +136,8 @@ Reusing the identity in this example raises `DuplicateSourceError`, which includ
 
 ## Scope and next milestone
 
-The implemented adapters support static public HTML and available YouTube captions. JavaScript execution, authenticated browsing, crawling, background workers, automatic crash recovery, HTTP endpoints, and the remaining planned domain tables are not implemented. PDFs, FTS5, embeddings, FAISS, RAG, LLMs, folder indexing, idea generation, and frontend work remain deferred. YouTube access can fail due to upstream changes or restrictions; no proxy, account-cookie, or anti-bot bypass is provided.
+The local intelligence API exposes grounded answers and the complete ranked-idea pipeline through FastAPI. It binds to loopback only and returns source excerpts and provenance; see [Local FastAPI adapter](docs/local_api.md). No authentication or public deployment is provided. The API reuses the existing SQLite, semantic retrieval, Ollama, and validation services.
 
-Work stops after Phase 2B. Further milestones require a separate request.
+PDF ingestion, FTS5, folder indexing, background workers, knowledge graphs, and frontend work remain deferred. YouTube access can fail due to upstream changes or restrictions; no proxy, account-cookie, or anti-bot bypass is provided.
 
 See [docs/architecture.md](docs/architecture.md), [docs/database_design.md](docs/database_design.md), and [docs/development_roadmap.md](docs/development_roadmap.md).
