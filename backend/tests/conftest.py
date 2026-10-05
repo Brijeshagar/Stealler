@@ -10,8 +10,13 @@ from app.db.database import Database
 from app.domain.sources import SourceService
 
 
+@pytest.fixture
+def network_guard_setup() -> None:
+    """Optional test infrastructure setup, before application networking is blocked."""
+
+
 @pytest.fixture(autouse=True)
-def block_network(monkeypatch: pytest.MonkeyPatch) -> None:
+def block_network(monkeypatch: pytest.MonkeyPatch, network_guard_setup: object) -> None:
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("Tests must not access the network.")
 

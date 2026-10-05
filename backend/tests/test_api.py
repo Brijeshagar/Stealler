@@ -1,7 +1,11 @@
+import asyncio
+import socket
+from collections.abc import Callable, Iterator
 from unittest.mock import Mock
 
 import pytest
-from fastapi.testclient import TestClient
+from fastapi import FastAPI
+from fastapi.testclient import TestClient as ASGIClient
 
 from app.api.config import ApiSettings
 from app.api.main import create_app
@@ -13,6 +17,37 @@ from app.retrieval.semantic import SemanticRetriever
 from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document, answer_from_evidence
 from tests.test_idea_evaluation import evaluate_ideas
 from tests.test_idea_generation import diverse_ideas
+
+
+@pytest.fixture
+def network_guard_setup() -> Iterator[asyncio.SelectorEventLoop]:
+    # Windows implements socketpair() with a loopback connect. Prepare only the
+    # loop's wakeup pipe before the guard; all lifespan/request code stays guarded.
+    # SelectorEventLoop can move to TestClient's thread without Proactor's
+    # main-thread signal-wakeup side effects. Production loop policy is unchanged.
+    loop = asyncio.SelectorEventLoop()
+    try:
+        yield loop
+    finally:
+        loop.close()
+
+
+@pytest.fixture
+def api_client(network_guard_setup: asyncio.SelectorEventLoop) -> Callable[[FastAPI], ASGIClient]:
+    def create_client(app: FastAPI) -> ASGIClient:
+        return ASGIClient(app, backend_options={"loop_factory": lambda: network_guard_setup})
+
+    return create_client
+
+
+@pytest.fixture(autouse=True)
+def forbid_real_providers(monkeypatch: pytest.MonkeyPatch, block_network: None) -> None:
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("API unit tests must inject fake runtime/providers.")
+
+    monkeypatch.setattr("app.retrieval.runtime.Database", forbidden)
+    monkeypatch.setattr("app.retrieval.embeddings.SentenceTransformerEmbeddings", forbidden)
+    monkeypatch.setattr("app.llm.providers.OllamaProvider", forbidden)
 
 
 class RuntimeStub:
@@ -45,7 +80,7 @@ def create_test_runtime(service):
     return RuntimeStub(answer, ranking)
 
 
-def test_health_route_and_lifespan_construct_and_close_runtime_once():
+def test_health_route_and_lifespan_construct_and_close_runtime_once(api_client):
     runtime = RuntimeStub()
     calls = []
 
@@ -54,17 +89,18 @@ def test_health_route_and_lifespan_construct_and_close_runtime_once():
         return runtime
 
     app = create_app(app_settings(), runtime_factory=factory)
-    with TestClient(app) as client:
+    assert calls == []
+    with api_client(app) as client:
         assert client.get("/api/v1/health").status_code == 200
         assert client.get("/api/v1/health").json() == {"status": "ok"}
         assert len(calls) == 1 and not runtime.closed
     assert runtime.closed
 
 
-def test_valid_answer_uses_existing_service_and_preserves_citations(service):
+def test_valid_answer_uses_existing_service_and_preserves_citations(service, api_client):
     runtime = create_test_runtime(service)
     app = create_app(app_settings(), runtime_factory=lambda _: runtime)
-    with TestClient(app) as client:
+    with api_client(app) as client:
         response = client.post("/api/v1/answer", json={"text": "Python learning tools", "min_score": -1})
 
     assert response.status_code == 200
@@ -81,19 +117,19 @@ def test_valid_answer_uses_existing_service_and_preserves_citations(service):
     {"text": "   "},
     {"text": "Python", "unexpected": "value"},
 ])
-def test_invalid_answer_request_returns_422(payload):
-    runtime = RuntimeStub()
+def test_invalid_answer_request_returns_422(payload, api_client):
+    runtime = RuntimeStub(answer_service=Mock())
     app = create_app(app_settings(), runtime_factory=lambda _: runtime)
-    with TestClient(app) as client:
+    with api_client(app) as client:
         response = client.post("/api/v1/answer", json=payload)
     assert response.status_code == 422
-    assert runtime.answer_service is None
+    runtime.answer_service.ask.assert_not_called()
 
 
-def test_valid_rank_request_reuses_pipeline_and_preserves_evidence(service):
+def test_valid_rank_request_reuses_pipeline_and_preserves_evidence(service, api_client):
     runtime = create_test_runtime(service)
     app = create_app(app_settings(), runtime_factory=lambda _: runtime)
-    with TestClient(app) as client:
+    with api_client(app) as client:
         response = client.post("/api/v1/ideas/rank", json={
             "text": "Generate learning tools from Python knowledge",
             "min_score": -1,
@@ -120,16 +156,16 @@ def test_valid_rank_request_reuses_pipeline_and_preserves_evidence(service):
     {"novelty": 0.2, "feasibility": 0.2, "value_impact": 0.2},
     {"novelty": True, "feasibility": 0.5, "value_impact": 0.5},
 ])
-def test_invalid_ranking_weights_return_422(weights):
-    runtime = RuntimeStub()
+def test_invalid_ranking_weights_return_422(weights, api_client):
+    runtime = RuntimeStub(idea_ranking_pipeline=Mock())
     app = create_app(app_settings(), runtime_factory=lambda _: runtime)
-    with TestClient(app) as client:
+    with api_client(app) as client:
         response = client.post("/api/v1/ideas/rank", json={"text": "Rank ideas", "weights": weights})
     assert response.status_code == 422
-    assert runtime.idea_ranking_pipeline is None
+    runtime.idea_ranking_pipeline.rank_request.assert_not_called()
 
 
-def test_service_failure_maps_to_documented_http_status_and_keeps_result_contract():
+def test_service_failure_maps_to_documented_http_status_and_keeps_result_contract(api_client):
     failed_answer = AnswerResult(
         success=False,
         status="failed",
@@ -144,9 +180,42 @@ def test_service_failure_maps_to_documented_http_status_and_keeps_result_contrac
 
     runtime = RuntimeStub(answer_service=FailingAnswer())
     app = create_app(app_settings(), runtime_factory=lambda _: runtime)
-    with TestClient(app) as client:
+    with api_client(app) as client:
         response = client.post("/api/v1/answer", json={"text": "Python?"})
 
     assert response.status_code == 503
     assert response.json()["error_code"] == "llm_unavailable"
     assert response.json()["status"] == "failed"
+
+
+def test_network_guard_stays_active_during_lifespan_and_requests(api_client):
+    def assert_blocked() -> None:
+        for address in ("127.0.0.1", "93.184.216.34"):
+            with socket.socket() as connection:
+                with pytest.raises(AssertionError, match="Tests must not access the network"):
+                    connection.connect((address, 11434))
+        with pytest.raises(AssertionError, match="Tests must not access the network"):
+            socket.getaddrinfo("example.com", 443)
+
+    class GuardedRuntime(RuntimeStub):
+        def close(self):
+            assert_blocked()
+            super().close()
+
+    runtime = GuardedRuntime()
+
+    def factory(config):
+        assert_blocked()
+        return runtime
+
+    app = create_app(app_settings(), runtime_factory=factory)
+
+    @app.get("/guard-check")
+    def guard_check():
+        assert_blocked()
+        return {"guarded": True}
+
+    with api_client(app) as client:
+        assert client.get("/guard-check").json() == {"guarded": True}
+        assert_blocked()
+    assert runtime.closed
