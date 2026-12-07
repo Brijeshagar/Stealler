@@ -7,6 +7,9 @@ build/
 dist/
 .coverage
 htmlcov/
+node_modules/
+playwright-report/
+test-results/
 data/
 *.db
 *.db-journal
@@ -15,3 +18,10 @@ data/
 .env
 .env.*
 !.env.example
+logs/
+*.log
+.pytest-tmp*/
+*.npz
+*.faiss
+*.pem
+*.key

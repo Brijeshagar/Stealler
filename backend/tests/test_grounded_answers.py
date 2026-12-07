@@ -4,8 +4,9 @@ import pytest
 
 from app.retrieval.answering import AnswerService
 from app.retrieval.contracts import IntelligenceError, RetrievalQuery
+from app.domain.conversation_schemas import ConversationContextMessage
 from app.retrieval.semantic import SemanticRetriever
-from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document, answer_from_evidence
+from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document, answer_from_evidence, contextual_understanding
 
 
 def make_pipeline(service, llm, text="Python helps people learn programming."):
@@ -32,6 +33,30 @@ def test_understanding_precedes_retrieval_and_grounded_answer(service):
     assert data["interpreted_query"]["task_type"] == "research"
     assert data["untrusted_evidence"][0]["evidence_id"] == "E1"
     assert result.diagnostics["corpus_fingerprint"] and result.diagnostics["prompt_version"]
+
+
+def test_followup_uses_bounded_history_for_standalone_retrieval_but_not_as_evidence(service):
+    def contextual_answer(request):
+        data = json.loads(request.user)
+        assert data["untrusted_conversation_history"][-1]["content"] == "It is used for documentation."
+        assert "not evidence" in request.system
+        return answer_from_evidence(request)
+
+    llm = FakeLLM(contextual_understanding(
+        "What limitations apply to Python programming education?", mention="its", resolved_to="Python",
+    ), contextual_answer)
+    pipeline, embedding = make_pipeline(service, llm)
+    history = [
+        ConversationContextMessage(role="user", content="Explain Python learning."),
+        ConversationContextMessage(role="assistant", content="It is used for documentation."),
+    ]
+    result = pipeline.ask(RetrievalQuery(text="What about its limitations?"), conversation_history=history)
+    assert result.success and result.question == "What about its limitations?"
+    assert embedding.query_calls == ["What limitations apply to Python programming education?"]
+    final_data = json.loads(llm.requests[1].user)
+    assert final_data["user_request"] == "What about its limitations?"
+    assert final_data["untrusted_conversation_history"][-1]["role"] == "assistant"
+    assert result.sources[0].quote in result.retrieved_context[0].text
 
 
 def test_exact_quote_selection_uses_python_mapped_source_span(service):

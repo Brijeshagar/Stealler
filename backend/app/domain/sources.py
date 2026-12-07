@@ -10,7 +10,7 @@ from app.db.database import Database
 from app.db.models import Document, Source
 from app.db.repositories import ContentRepository, DocumentRepository, SourceRepository
 from app.domain.schemas import (
-    CompletionResult, DocumentRecord, NormalizedDocument, SourceCreate,
+    CompletionResult, DocumentRecord, DocumentVersionSummary, NormalizedDocument, SourceCreate,
     SourceError, SourceRecord, SourceUpdate,
 )
 
@@ -101,6 +101,26 @@ class SourceService:
             return [_source_record(source) for source in SourceRepository(session).list(
                 status=status, source_type=source_type, limit=limit, offset=offset,
             )]
+
+    def list_source_catalog(
+        self, *, status: SourceStatus | None = None, source_type: SourceType | None = None,
+        search: str | None = None, sort_by: str = "added_at", descending: bool = True,
+        limit: int = 50, offset: int = 0,
+    ) -> tuple[list[tuple[SourceRecord, str | None, int | None, str | None]], int]:
+        """Page source metadata without loading any document content."""
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("Limit must be between 1 and 100 and offset must be nonnegative.")
+        if search is not None and (len(search) > 200 or not search.strip()):
+            raise ValueError("Search must be nonblank and at most 200 characters.")
+        if sort_by not in {"added_at", "title", "type", "status", "latest_version"}:
+            raise ValueError("Unsupported source sort field.")
+        with self.database.transaction() as session:
+            rows, total = SourceRepository(session).list_catalog(
+                status=status, source_type=source_type, search=search, sort_by=sort_by,
+                descending=descending, limit=limit, offset=offset,
+            )
+            return [(_source_record(source), document_id, version, document_title)
+                    for source, document_id, version, document_title in rows], total
 
     def update_source(self, source_id: str, request: SourceUpdate) -> SourceRecord:
         changes = request.model_dump(mode="json", exclude_unset=True)
@@ -202,6 +222,37 @@ class SourceService:
         with self.database.transaction() as session:
             _require_source(SourceRepository(session), source_id)
             return [_document_record(document) for document in DocumentRepository(session).list_for_source(source_id)]
+
+    def list_document_version_summaries(
+        self, source_id: str, *, limit: int = 20, offset: int = 0,
+    ) -> tuple[list[DocumentVersionSummary], int]:
+        if not 1 <= limit <= 50 or offset < 0:
+            raise ValueError("Limit must be between 1 and 50 and offset must be nonnegative.")
+        with self.database.transaction() as session:
+            _require_source(SourceRepository(session), source_id)
+            rows, total = DocumentRepository(session).list_summaries_for_source(
+                source_id, limit=limit, offset=offset,
+            )
+            return [DocumentVersionSummary(
+                id=row[0], version=row[1], title=row[2], language=row[3], mime_type=row[4],
+                extracted_at=row[5], created_at=row[6], is_active=row[7], metadata=row[8],
+            ) for row in rows], total
+
+    def get_document_version_summary(self, source_id: str, document_id: str) -> DocumentVersionSummary:
+        with self.database.transaction() as session:
+            _require_source(SourceRepository(session), source_id)
+            row = DocumentRepository(session).get_summary_for_source(source_id, document_id)
+            if row is None:
+                raise NotFoundError("Document version was not found for this source.")
+            return DocumentVersionSummary(
+                id=row[0], version=row[1], title=row[2], language=row[3], mime_type=row[4],
+                extracted_at=row[5], created_at=row[6], is_active=row[7], metadata=row[8],
+            )
+
+    def get_document_for_source(self, source_id: str, document_id: str) -> DocumentRecord:
+        """Check source ownership before loading the requested version content."""
+        self.get_document_version_summary(source_id, document_id)
+        return self.get_document(document_id)
 
     def get_active_document(self, source_id: str) -> DocumentRecord | None:
         with self.database.transaction() as session:

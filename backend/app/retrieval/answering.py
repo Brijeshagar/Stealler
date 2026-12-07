@@ -7,13 +7,15 @@ import time
 
 from pydantic import ValidationError
 
-from app.llm.prompts import PROMPT_VERSION, answer_request, parse_answer_draft, understanding_request
+from app.llm.prompts import (
+    PROMPT_VERSION, answer_request, parse_answer_draft,
+)
 from app.llm.providers import LLMProvider
+from app.domain.conversation_schemas import ConversationContextMessage
+from app.retrieval.conversation_understanding import resolve_conversation_query
 from app.core.types import SourceType
 from app.core.youtube_urls import parse_youtube_url
-from app.retrieval.contracts import (
-    AnswerResult, CitedSource, IntelligenceError, QueryInterpretation, RetrievalQuery, Retriever,
-)
+from app.retrieval.contracts import AnswerResult, CitedSource, IntelligenceError, RetrievalQuery, Retriever
 
 logger = logging.getLogger(__name__)
 
@@ -24,24 +26,35 @@ class AnswerService:
             raise ValueError("Invalid evidence context budget.")
         self.retriever, self.llm, self.context_characters = retriever, llm, context_characters
 
-    def ask(self, query: RetrievalQuery) -> AnswerResult:
+    def ask(
+        self, query: RetrievalQuery, *,
+        conversation_history: list[ConversationContextMessage] | None = None,
+    ) -> AnswerResult:
         start = time.monotonic()
         warnings: list[str] = []
         interpretation = None
+        retrieval_query = query
+        response_history = None
         context = []
         diagnostics = {"prompt_version": PROMPT_VERSION, "llm": self.llm.identity,
                        "top_k": query.top_k, "min_score": query.min_score, "context_budget": self.context_characters}
+        if query.source_ids is not None:
+            diagnostics["source_ids"] = list(query.source_ids)
         try:
-            try:
-                interpretation = QueryInterpretation.model_validate_json(self.llm.generate(understanding_request(query.text)))
-            except (IntelligenceError, ValidationError, ValueError, TypeError):
-                warnings.append("Query understanding failed; retrieval used the original user question.")
-                logger.info("Query interpretation unavailable; using raw query")
+            if query.source_ids != []:
+                resolution = resolve_conversation_query(query.text, conversation_history, self.llm)
+                interpretation = resolution.interpretation
+                response_history = resolution.response_history
+                retrieval_query = query.model_copy(update={"text": resolution.standalone_query})
+                if resolution.warning:
+                    warnings.append(resolution.warning)
+                    logger.info("Query interpretation unavailable or ambiguous; using safe request text")
             # Preserve the user's words and constraints in the embedding query. Interpretation
             # determines answer task instructions, not an unconstrained LLM query rewrite.
-            retrieval = self.retriever.retrieve(query)
+            retrieval = self.retriever.retrieve(retrieval_query)
             diagnostics.update({"corpus_fingerprint": retrieval.corpus_fingerprint,
                                 "embedding": retrieval.embedding_identity, "retrieval_strategy": retrieval.strategy})
+            diagnostics["retrieval_methods"] = retrieval.method_diagnostics
             used = 0
             for chunk in retrieval.chunks:
                 if used + len(chunk.text) > self.context_characters:
@@ -54,9 +67,12 @@ class AnswerService:
                 return AnswerResult(
                     success=True, status="insufficient_evidence", question=query.text,
                     answer="The stored knowledge does not contain enough relevant evidence to answer this question.",
-                    interpretation=interpretation, warnings=warnings, diagnostics=diagnostics,
+                    interpretation=interpretation, source_ids=query.source_ids,
+                    warnings=warnings, diagnostics=diagnostics,
                 )
-            draft = parse_answer_draft(self.llm.generate(answer_request(query.text, interpretation, context)), context)
+            draft = parse_answer_draft(self.llm.generate(answer_request(
+                query.text, interpretation, context, response_history,
+            )), context)
             available = {f"E{index}": chunk for index, chunk in enumerate(context, 1)}
             cited: dict[tuple[str, str], CitedSource] = {}
             statements = []
@@ -90,6 +106,7 @@ class AnswerService:
                 question=query.text, answer="\n\n".join(statements) or "Insufficient evidence in the retrieved sources.",
                 interpretation=interpretation, sources=list(cited.values()), retrieved_context=context,
                 uncertainty="Citation quotes were validated, but claim correctness is not independently verified. " + draft.uncertainty,
+                source_ids=query.source_ids,
                 warnings=warnings, diagnostics=diagnostics,
             )
         except (ValidationError, ValueError, TypeError):
@@ -99,5 +116,6 @@ class AnswerService:
         logger.warning("Question answering failed (code=%s)", failure.code)
         diagnostics["elapsed_seconds"] = round(time.monotonic() - start, 3)
         return AnswerResult(success=False, status="failed", question=query.text, answer=failure.message,
-                            interpretation=interpretation, retrieved_context=context, warnings=warnings,
+                            interpretation=interpretation, retrieved_context=context,
+                            source_ids=query.source_ids, warnings=warnings,
                             error_code=failure.code, diagnostics=diagnostics)

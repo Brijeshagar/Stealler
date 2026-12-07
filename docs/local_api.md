@@ -1,98 +1,198 @@
-# Local FastAPI adapter
+# Local FastAPI Reference
 
-The API exposes STEALLER's existing synchronous intelligence services. It does not implement retrieval, prompting, evaluation, ranking, or evidence validation itself.
+The FastAPI adapter (`app.api.main`) exposes STEALLER's synchronous intelligence, vault, conversation, feedback, refinement, and saved-ideas services strictly on IPv4 loopback (`127.0.0.1`). Every endpoint below is prefixed by `/api/v1`.
 
-## Local-only operation
+## Local-only configuration & startup
 
-The supported launcher binds only to `127.0.0.1`; no authentication or permissive CORS policy is configured. Keep the API on loopback because responses may contain private stored context and provenance. Do not put it behind a public interface or change its bind address without first designing access control.
+FastAPI binds strictly to `127.0.0.1` with no authentication or permissive CORS headers. Responses may contain stored context excerpts, provenance URLs, and conversation text; do not expose this server publicly without designing authentication and access control.
 
-Install the existing intelligence extras and API adapter, set the local Ollama model, then run:
+Install intelligence and API dependencies, configure environment variables, and start the backend:
 
 ```powershell
-python -m pip install -e ".[intelligence,api]"
+# Using installed entry point or uvicorn directly
 $env:STEALLER_OLLAMA_MODEL = "qwen3:8b"
-stealler-api
+$env:STEALLER_OLLAMA_URL = "http://127.0.0.1:11434"
+$env:STEALLER_OLLAMA_TIMEOUT = "180"
+$env:STEALLER_OLLAMA_CONTEXT_TOKENS = "8192"
+$env:STEALLER_OLLAMA_OUTPUT_TOKENS = "1800"
+$env:STEALLER_ALLOW_MODEL_DOWNLOAD = "false"
+$env:STEALLER_DB_PATH = ".\data\stealler.db"
+$env:STEALLER_INDEX_PATH = ".\data\stealler.semantic.npz"
+$env:STEALLER_MODEL_CACHE = ".\data\models"
+$env:STEALLER_RETRIEVAL_MODE = "hybrid"
+$env:STEALLER_API_PORT = "8000"
+.\.venv\Scripts\python.exe -u -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-The default database, model cache, and Ollama URL are `data/stealler.db`, `data/models`, and `http://127.0.0.1:11434`. Override them with `STEALLER_DB_PATH`, `STEALLER_INDEX_PATH`, `STEALLER_MODEL_CACHE`, `STEALLER_EMBEDDING_MODEL`, `STEALLER_EMBEDDING_REVISION`, `STEALLER_ALLOW_MODEL_DOWNLOAD`, `STEALLER_OLLAMA_URL`, `STEALLER_OLLAMA_TIMEOUT`, `STEALLER_OLLAMA_OUTPUT_TOKENS`, `STEALLER_CONTEXT_CHARACTERS`, and `STEALLER_API_PORT`. Model downloads default to disabled. The port defaults to 8000; the host remains fixed to loopback.
+Supported environment settings (`backend/app/api/config.py`):
+- **Ollama & generation:** `STEALLER_OLLAMA_MODEL` (required at lifespan startup), `STEALLER_OLLAMA_URL` (default `http://127.0.0.1:11434`), `STEALLER_OLLAMA_TIMEOUT` (default `120`; verified `180`), `STEALLER_OLLAMA_CONTEXT_TOKENS` (default `8192`), `STEALLER_OLLAMA_OUTPUT_TOKENS` (default `3000`; verified `1800`), `STEALLER_CONTEXT_CHARACTERS` (default `8000`).
+- **Storage & embeddings:** `STEALLER_DB_PATH` (`data/stealler.db`), `STEALLER_INDEX_PATH` (optional path to `.npz` index cache; recommended `data/stealler.semantic.npz`), `STEALLER_MODEL_CACHE` (`data/models`), `STEALLER_EMBEDDING_MODEL` (`sentence-transformers/all-MiniLM-L6-v2`), `STEALLER_EMBEDDING_REVISION`, `STEALLER_ALLOW_MODEL_DOWNLOAD` (`false`).
+- **Retrieval & network:** `STEALLER_RETRIEVAL_MODE` (`hybrid`, `semantic`, or `keyword`), `STEALLER_RRF_SEMANTIC_WEIGHT` (`1`), `STEALLER_RRF_KEYWORD_WEIGHT` (`1`), `STEALLER_RRF_CONSTANT` (`60`), `STEALLER_API_PORT` (`8000`).
 
-The equivalent ASGI import target is `app.api.main:app`. The application factory delays database, embedding, semantic-index, and Ollama construction until lifespan startup; it reuses those resources between calls and disposes the database on shutdown.
+---
 
-## Endpoints
+## `source_ids` semantics
 
-- `GET /api/v1/health` reports ready after application startup initialized the database and semantic index. It does not probe Ollama.
-- `POST /api/v1/answer` accepts the existing `RetrievalQuery` JSON fields (`text`, optional `top_k`, and optional `min_score`) and returns `AnswerResult`.
-- `POST /api/v1/ideas/rank` accepts the same query fields and optional normalized `weights` (`novelty`, `feasibility`, `value_impact`). It runs the existing retrieval → idea generation → evaluation → deterministic ranking pipeline and returns `IdeaRankingResult`, including scores, explanations, evidence, sources, context, and trade-offs.
+`source_ids` controls retrieval scope identically across semantic FAISS filtering and contentless SQLite FTS5 filtering before `top_k` selection and RRF fusion:
 
-Invalid requests use FastAPI's HTTP 422 validation response. Failed local-provider calls return the corresponding structured result with HTTP 502 or 503; unexpected stack traces are not returned. Sync route functions keep the existing blocking providers out of the async event loop by letting FastAPI execute them in its worker pool.
+| Endpoint | `source_ids` omitted | `source_ids: null` | `source_ids: []` | `source_ids: ["id1", ...]` |
+| --- | --- | --- | --- | --- |
+| `POST /api/v1/answer` | Search entire active library (`None`) | Search entire active library (`None`) | **No sources selected**; returns `insufficient_evidence` with 0 retrieved chunks (no LLM call; never falls back to full library) | Restrict retrieval strictly to active sources in list; unknown/deleted IDs return empty context without failing open |
+| `POST /api/v1/ideas/rank` | Search entire active library (`None`) | Search entire active library (`None`) | **No sources selected**; returns `insufficient_evidence` with 0 ranked ideas | Restrict retrieval strictly to listed sources |
+| `POST /api/v1/conversations/{cid}/messages/{mid}/ideas/{iid}/refine` | **Inherit parent** idea/revision `source_ids` (or full library if parent had none) | Explicitly expand scope to **entire active library** | **No sources selected**; returns `insufficient_evidence` (`limitation` recorded; no LLM call) | Explicitly restrict refinement retrieval and citations to listed sources |
 
-## Offline tests on Windows
+Validation rules (`normalize_source_ids`): up to `200` items; each string trimmed to `1..64` non-whitespace characters; duplicates deduplicated preserving order. Blank items or lengths `>64` return HTTP `422`.
 
-Run from the repository root in Git Bash (the virtual environment must already exist):
+---
 
-```bash
-./.venv/Scripts/python.exe -m pip install -e '.[test,intelligence,api]'
-./.venv/Scripts/python.exe -m pytest backend/tests/test_api.py -q
-./.venv/Scripts/python.exe -m pytest backend/tests/test_youtube_ingestion.py::test_library_extraction_persistence_compression_and_reopen -vv
-./.venv/Scripts/python.exe -m pytest -q
+## Health & Core Intelligence Endpoints
+
+### `GET /api/v1/health`
+- **Response (`200 OK`):** `{"status": "ok"}`. Indicates FastAPI initialized SQLite and the retrieval indexes; does **not** probe Ollama. Returns HTTP `503` (`code: "not_ready"`) if startup failed.
+
+### `POST /api/v1/answer`
+Runs grounded question answering (optionally persisted to a conversation).
+- **Request (`ConversationAwareQuery`):**
+  - `text` *(required, `1..6000` chars, nonblank)*
+  - `top_k` *(optional int `1..50`, default `5`)*
+  - `min_score` *(optional float `-1..1`, default `0.25`)*
+  - `source_ids` *(optional `list[str] | null`)*
+  - `conversation_id` *(optional string `1..36`)*
+  - `original_message` *(optional string `1..6000`; requires `conversation_id`)*
+- **Response (`AnswerResult`, `200 OK`):** Includes `success`, `status` (`answered | insufficient_evidence | failed`), `question`, `answer`, `interpretation`, `sources` (exact `evidence_id`, `source_id`, `document_id`, `chunk_id`, `quote`, `locations`, `timestamp_url`), `retrieved_context`, `uncertainty`, `source_ids`, `warnings`, `error_code`, `diagnostics`.
+- **Failure codes (`502` / `503`):** Returns `AnswerResult` with `status: "failed"` (`503` for `llm_unavailable`, `llm_model_missing`, `embedding_unavailable`, `embedding_model_missing`, `llm_not_configured`, `runtime_busy`; `502` for provider/citation/malformed output errors).
+
+Example request:
+```json
+{
+  "text": "Why are example.com and example.org reserved?",
+  "top_k": 5,
+  "min_score": 0.25,
+  "source_ids": ["9bf39fa6-9217-42b0-9e08-2fb35584a120"],
+  "conversation_id": "69dfc77d-99eb-4ce9-a5ee-2be75b6ad6c7",
+  "original_message": "Why are example.com and example.org reserved?"
+}
 ```
 
-API tests inject a fake runtime through `create_app(..., runtime_factory=...)`.
-Real database/runtime composition, Sentence Transformers, and Ollama constructors
-are forbidden in these adapter tests; the successful-request tests use the
-existing fake providers with disposable SQLite databases and real retrieval logic.
-Invalid-request tests assert HTTP 422 without calling answer or ranking services.
+### `POST /api/v1/ideas/rank`
+Runs grounded retrieval → idea generation → 1–5 evaluation → deterministic weighted ranking.
+- **Request (`RankIdeasRequest`):** All `ConversationAwareQuery` fields plus optional `weights`: `{"novelty": 1, "feasibility": 1, "value_impact": 1}` (positive finite values).
+- **Response (`IdeaRankingResult`, `200 OK`):** Includes `success`, `status` (`ranked | insufficient_evidence | failed`), `question`, `score_scale`, `weights`, `decision_support_note`, `ranked_ideas` (each carrying UUID `idea_id`, `rank`, `aggregate_score`, `idea`, `novelty`, `feasibility`, `value_impact`), `tradeoffs`, `sources`, `retrieved_context`, `interpretation`, `limitation`, `source_ids`, `warnings`, `diagnostics`.
 
-On Windows, asyncio's internal wakeup socket pair uses a loopback connection.
-Creating it after the network guard is installed fails before FastAPI lifespan
-startup, even with a fake runtime. The API fixture prepares a selector event loop
-through `network_guard_setup` before the guard, then supplies it through
-TestClient's `loop_factory`. The guard remains active during lifespan, requests,
-and shutdown; no destination is allowlisted. A regression test checks loopback,
-external connections, and DNS from lifespan and a request handler. Production
-event-loop policy and runtime construction are unchanged.
-
-If a Windows temporary-directory permission error recurs, retain the traceback
-and isolate the reported test with `-vv --tb=long`. A `tmp_path` setup or pytest
-cleanup failure is not by itself evidence of an ingestion bug; do not change
-YouTube logic or disable the network guard to work around it.
-
-## Real local smoke check
-
-This is separate from the offline pytest suite and requires a running Ollama with
-`qwen3:8b`, the cached embedding model, and an already populated database. In one
-Git Bash terminal:
-
-```bash
-STEALLER_OLLAMA_MODEL=qwen3:8b STEALLER_ALLOW_MODEL_DOWNLOAD=false STEALLER_OLLAMA_TIMEOUT=180 \
-  ./.venv/Scripts/stealler-api.exe
+Example request:
+```json
+{
+  "text": "Generate three remote-team wellness ideas from our indexed notes.",
+  "top_k": 5,
+  "source_ids": null,
+  "weights": {"novelty": 1, "feasibility": 2, "value_impact": 1}
+}
 ```
 
-In another terminal:
+---
 
-```bash
-curl --fail-with-body http://127.0.0.1:8000/api/v1/health
-curl --fail-with-body --max-time 300 http://127.0.0.1:8000/api/v1/answer \
-  -H 'Content-Type: application/json' \
-  -d '{"text":"Why are example.com and example.org reserved, and can I register them?","top_k":3}'
-curl --fail-with-body --max-time 600 http://127.0.0.1:8000/api/v1/ideas/rank \
-  -H 'Content-Type: application/json' \
-  -d '{"text":"Generate and rank three distinct applications of the IANA example-domain guidance: a documentation linter, a classroom exercise, and a production dependency monitor.","top_k":3,"min_score":0.1}'
+## Ingestion & Knowledge Vault Endpoints
+
+Full ingestion details appear in [source_ingestion_api.md](source_ingestion_api.md) and Vault query parameters appear in [knowledge_vault_api.md](knowledge_vault_api.md):
+
+- `POST /api/v1/sources/webpage` (`{"url": "https://..."}`) → `IndexedIngestionResult` (`200`, `400`, `422`, `502`, `503`).
+- `POST /api/v1/sources/youtube` (`{"url": "https://www.youtube.com/watch?v=..."}`) → `IndexedIngestionResult` (`200`, `400`, `422`, `502`, `503`).
+- `GET /api/v1/sources` (`page`, `page_size`, `source_type`, `status`, `search`, `sort_by`, `sort_order`) → `Page[VaultSourceSummary]`.
+- `GET /api/v1/sources/{source_id}` → `VaultSourceDetails`.
+- `GET /api/v1/sources/{source_id}/documents` (`page`, `page_size`) → `Page[DocumentVersion]`.
+- `GET /api/v1/sources/{source_id}/documents/{document_id}/preview` (`offset`, `limit` max `4000`) → `ContentPreview`.
+- `GET /api/v1/sources/{source_id}/chunks` (`document_id`, `page`, `page_size`) → `Page[IndexedChunk]`.
+- `PATCH /api/v1/sources/{source_id}` (`SourceUpdate`: optional `title`, `metadata`) → `SourceUpdateResult`.
+- `DELETE /api/v1/sources/{source_id}` → `SourceDeletion` (cascades documents, cleans unreferenced `document_contents` blobs, rebuilds index).
+
+---
+
+## Persistent Conversations Endpoints
+
+- `POST /api/v1/conversations` → `201 Created` (`ConversationSummary`)
+  - Body (`ConversationCreate`): `{"mode": "chat" | "ideas", "title": null | "..."}` (trimmed `1..200` chars or `null`).
+- `GET /api/v1/conversations` → `200 OK` paginated summaries (`page`, `page_size`, optional `mode`).
+- `GET /api/v1/conversations/{conversation_id}` → `200 OK` (`ConversationDetail`, query `message_page`, `page_size`):
+  - Returns `ConversationSummary` metadata plus `messages` (`ConversationMessageRecord`), `idea_feedback` (`list[IdeaFeedbackRecord]`), `idea_revisions` (`list[IdeaRevisionRecord]`), `saved_ideas` (`list[SavedIdeaRecord]`), and pagination fields (`message_page`, `message_page_size`, `total_messages`, `has_older_messages`).
+- `PATCH /api/v1/conversations/{conversation_id}` (`ConversationUpdate`: optional `title`, `mode`) → `200 OK` (`409` if attempting to change `mode` after messages exist).
+- `DELETE /api/v1/conversations/{conversation_id}` → `204 No Content` (cascades messages, feedback, and revisions; preserves Library sources/documents and sets `saved_ideas` parent FKs to `NULL` so bookmarks retain their snapshot).
+- `POST /api/v1/conversations/{conversation_id}/cancel` → `200 OK` `{"cancelled": bool}` (does not acquire the blocking LLM lock so stop requests register immediately while Ollama runs).
+
+---
+
+## Idea Feedback Endpoints
+
+- `PUT /api/v1/conversations/{conversation_id}/messages/{message_id}/ideas/{idea_id}/feedback` → `200 OK` (`IdeaFeedbackRecord`)
+  - Upserts one feedback record per `(message_id, idea_id)` covering both original/legacy ranked ideas and refined revision `idea_id`s.
+  - **Request (`IdeaFeedbackUpsert`):**
+    - `rating`: optional strict integer `1..5` or `null`
+    - `tags`: optional list (`max 6`, deduplicated) from exact allowed values: `"Too expensive"`, `"Too complex"`, `"Needs originality"`, `"Needs detail"`, `"Not relevant"`, `"Good potential"`
+    - `comment`: optional string (trimmed, `max 2000` chars)
+    - At least one of `rating`, `tags`, or `comment` must be non-empty (`422` otherwise).
+  - **Errors:** `404` if conversation/message/idea missing; `409` if target assistant message is `pending`/`failed`/`cancelled`. Also synchronizes `feedback_snapshot` on any matching bookmark in `saved_ideas`.
+- `DELETE /api/v1/conversations/{conversation_id}/messages/{message_id}/ideas/{idea_id}/feedback` → `204 No Content`
+  - Deletes persisted feedback (`404` if absent) and clears matching `feedback_snapshot` in `saved_ideas`.
+
+Example request:
+```json
+{
+  "rating": 5,
+  "tags": ["Good potential", "Needs detail"],
+  "comment": "Strong core workflow; break onboarding down into 5-minute steps."
+}
 ```
 
-These example questions require the IANA example-domains page in the database;
-otherwise choose questions supported by your stored sources. Check for
-`success: true`, grounded citations, and (for ranking) 1–5 evaluation scores.
-Model responses remain subject to the existing validation and may vary. Stop the
-API with Ctrl+C when finished. For an isolated check, set `STEALLER_DB_PATH` and
-`STEALLER_INDEX_PATH` to a disposable database copy and its separate index.
+---
 
-Verification on Windows: 11 API tests, 109 YouTube tests, and the complete
-442-test suite passed. Real loopback HTTP calls with the production runtime,
-cached embeddings, FAISS, and `qwen3:8b` returned health 200, invalid-input 422,
-an attributed answer (200), and three evaluated/ranked ideas (200). A broader
-initial ranking request returned `duplicate_ideas` (502); the existing validator
-was retained and the distinct-use-case request above passed. The prior YouTube
-permission error did not recur in isolated tests or complete-suite cleanup, so
-its original setup-versus-cleanup stage could not be established without the
-original traceback. No YouTube or other production code was changed.
+## Idea Refinement Endpoint
+
+- `POST /api/v1/conversations/{conversation_id}/messages/{message_id}/ideas/{idea_id}/refine` → `200 OK` (`IdeaRefinementResult`, or `502` / `503` on provider/validation failure)
+  - Targets either an original/legacy ranked idea inside `message_id` or an existing `IdeaRevision` (`idea_id = revision.id`) for iterative multi-step refinement.
+  - **Request (`IdeaRefinementRequest`):**
+    - `instruction` *(optional string `max 2000` chars)*
+    - `source_ids` *(optional `list[str] | null`; see `source_ids` table above for omit vs `null` vs `[]` vs `[...]`)*
+  - **Response (`IdeaRefinementResult`):** Includes `success`, `status` (`refined | insufficient_evidence | failed`), `revision` (`IdeaRevisionRecord` with `revision_number`, `parent_idea_id`, `root_idea_id`, `feedback_snapshot`, evaluated `ranked_idea`, validated `sources`, `retrieved_context`, `diagnostics`), `source_ids`, `limitation`, `warnings`, `error_code`.
+  - **Errors:** `404` if conversation/message/idea missing; `409` if parent turn is incomplete; `503` if Ollama unconfigured or runtime busy.
+
+Example request:
+```json
+{
+  "instruction": "Adapt for solo desk breaks requiring zero equipment.",
+  "source_ids": ["9bf39fa6-9217-42b0-9e08-2fb35584a120"]
+}
+```
+
+---
+
+## Saved Ideas (Bookmarks) Endpoints
+
+- `POST /api/v1/saved-ideas` → `201 Created` (`SavedIdeaRecord`)
+  - **Request (`SavedIdeaCreate`):** `{"conversation_id": "...", "message_id": "...", "idea_id": "..."}`
+  - Bookmarks either an original/legacy idea or a refined revision. Stores authoritative `idea_json` snapshot (`ranked_idea`, `feedback_snapshot`, `sources`, provenance fields).
+  - **Errors:** `404` if target conversation/message/idea does not exist; `409` on duplicate bookmark (`(message_id, idea_id)`) or non-completed parent message.
+- `GET /api/v1/saved-ideas` → `200 OK` (`Page[SavedIdeaRecord]`)
+  - Query parameters: `page` (`>=1`), `page_size` (`1..100`, default `20`), `search` (`1..200` substring across title/description/rationale/feedback/conversation title), `sort_by` (`saved_at | score | rating`, default `saved_at`), `sort_order` (`asc | desc`, default `desc`).
+  - Returns `conversation_available: true|false` so orphaned bookmarks indicate `"Original chat deleted"` safely.
+- `DELETE /api/v1/saved-ideas/{saved_idea_id}` → `204 No Content`
+  - Removes only the bookmark (`404` if missing). Never deletes originating ranked ideas, revisions, or feedback.
+
+---
+
+## Error conventions & tests
+
+- **Validation errors:** Schema/query constraint violations return FastAPI `422` `{"detail": [...]}`.
+- **Domain & storage errors (`handle_service_error` in `app/api/main.py`):**
+  - `NotFoundError` → `404` `{"code": "not_found", "message": "The local service could not complete the request."}`
+  - `ConflictError` → `409` `{"code": ..., "message": ...}`
+  - `StorageError`, `SchemaVersionError`, `runtime_busy`, provider unavailable codes → `503`
+  - Other `SteallerError` → `502`
+- **Automated verification:**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests\test_api.py --basetemp="E:\Stealler\.pytest-tmp" -q
+.\.venv\Scripts\python.exe -m pytest --basetemp="E:\Stealler\.pytest-tmp" -ra
+```
+
+Follow-up benchmark and live check scripts in the repository:
+- `.\.venv\Scripts\python.exe -m app.retrieval.followup_benchmark` (with `PYTHONPATH=backend` or from `backend/`)
+- `.\.venv\Scripts\python.exe backend\scripts\live_conversation_check.py` (with `STEALLER_OLLAMA_MODEL=qwen3:8b`, live Ollama + populated DB)

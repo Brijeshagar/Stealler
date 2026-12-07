@@ -21,6 +21,10 @@ class NotFoundError(SteallerError):
     """The requested source or document does not exist."""
 
 
+class ConflictError(SteallerError):
+    """The requested operation conflicts with the current resource state."""
+
+
 class DuplicateSourceError(SteallerError):
     def __init__(self, existing_source_id: str) -> None:
         self.existing_source_id = existing_source_id

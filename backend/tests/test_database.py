@@ -19,8 +19,11 @@ from app.domain.sources import SourceService
 def test_initialization_is_idempotent_and_schema_is_scoped(database: Database) -> None:
     database.initialize()
     with database.transaction() as session:
-        assert session.execute(text("PRAGMA user_version")).scalar_one() == 2
-        assert set(inspect(session.connection()).get_table_names()) == {"sources", "documents", "document_contents"}
+        assert session.execute(text("PRAGMA user_version")).scalar_one() == 5
+        assert set(inspect(session.connection()).get_table_names()) == {
+            "sources", "documents", "document_contents", "conversations", "conversation_messages",
+            "idea_feedback", "idea_revisions", "saved_ideas",
+        }
         indexes = {index["name"] for index in inspect(session.connection()).get_indexes("documents")}
         assert "uq_active_document" in indexes
 

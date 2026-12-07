@@ -7,6 +7,7 @@ directions, or for a pair whose score spread classifies one profile as balanced
 """
 
 import math
+import uuid
 
 from app.retrieval.contracts import (
     EvaluatedIdea,
@@ -19,6 +20,7 @@ from app.retrieval.contracts import (
     TradeoffInsight,
 )
 from app.llm.providers import LLMProvider
+from app.domain.conversation_schemas import ConversationContextMessage
 from app.retrieval.evaluation import IdeaEvaluationPipeline
 
 DECISION_SUPPORT_NOTE = (
@@ -44,6 +46,7 @@ class IdeaRankingService:
             "retrieved_context": evaluation.retrieved_context,
             "interpretation": evaluation.interpretation,
             "limitation": evaluation.limitation,
+            "source_ids": evaluation.source_ids,
             "warnings": evaluation.warnings,
             "diagnostics": {**evaluation.diagnostics, "ranking": "weighted-arithmetic-mean-v1"},
         }
@@ -94,7 +97,12 @@ class IdeaRankingService:
 
     @staticmethod
     def _ranked(item: EvaluatedIdea, rank: int, score: float) -> RankedIdea:
+        stable_uuid = uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"stealler-idea-v1:{item.idea.approach}:{item.idea.title}:{item.idea.description}",
+        )
         return RankedIdea(
+            idea_id=str(stable_uuid),
             rank=rank,
             aggregate_score=score,
             idea=item.idea,
@@ -175,6 +183,8 @@ class IdeaRankingPipeline:
         self,
         query: RetrievalQuery,
         weights: RankingWeights | None = None,
+        *,
+        conversation_history: list[ConversationContextMessage] | None = None,
     ) -> IdeaRankingResult:
-        evaluation = self.evaluation_pipeline.evaluate_request(query)
+        evaluation = self.evaluation_pipeline.evaluate_request(query, conversation_history=conversation_history)
         return IdeaRankingService().rank(evaluation, weights or self.weights)

@@ -108,16 +108,38 @@ class SemanticRetriever:
 
     def retrieve(self, query: RetrievalQuery) -> RetrievalResult:
         snapshot = self.sources.knowledge_snapshot()
-        if self.corpus_fingerprint is None or fingerprint(snapshot) != self.corpus_fingerprint:
-            raise IntelligenceError("index_stale", "Index is absent or the knowledge base changed; prepare it again.")
-        if not self.references:
-            return RetrievalResult(query=query.text, chunks=[], corpus_fingerprint=self.corpus_fingerprint,
-                                   embedding_identity={}, strategy="semantic-cosine/" + self.vector_index.identity)
-        if self.embedding.identity != self.embedding_identity:
-            raise IntelligenceError("embedding_mismatch", "Embedding model changed; rebuild the index.")
+        if (
+            self.corpus_fingerprint is None
+            or fingerprint(snapshot) != self.corpus_fingerprint
+            or (snapshot and self.embedding.identity != self.embedding_identity)
+        ):
+            raise IntelligenceError(
+                "index_stale",
+                "Index is absent or the knowledge base or embedding model changed; prepare it again.",
+            )
         if not self.embedding.fits(query.text, query=True):
             raise IntelligenceError("query_too_long", "Question exceeds the embedding model token limit; use a shorter question.")
-        matches = self.vector_index.search(self.embedding.embed_query(query.text), query.top_k)
+        diagnostics = {"source_ids": query.source_ids} if query.source_ids is not None else {}
+        if not self.references:
+            return RetrievalResult(query=query.text, chunks=[], corpus_fingerprint=self.corpus_fingerprint,
+                                   embedding_identity={}, strategy="semantic-cosine/" + self.vector_index.identity,
+                                   source_ids=query.source_ids, method_diagnostics=diagnostics)
+        allowed_indices: list[int] | None = None
+        if query.source_ids is not None:
+            allowed_sources = set(query.source_ids)
+            allowed_indices = [index for index, ref in enumerate(self.references) if ref.source_id in allowed_sources]
+            if not allowed_indices:
+                return RetrievalResult(
+                    query=query.text, chunks=[], corpus_fingerprint=self.corpus_fingerprint,
+                    embedding_identity=self.embedding_identity,
+                    strategy="semantic-cosine/" + self.vector_index.identity,
+                    source_ids=query.source_ids, method_diagnostics=diagnostics,
+                )
+        matches = (
+            self.vector_index.search(self.embedding.embed_query(query.text), query.top_k, allowed_indices=allowed_indices)
+            if allowed_indices is not None
+            else self.vector_index.search(self.embedding.embed_query(query.text), query.top_k)
+        )
         documents = {doc.id: (source, doc) for source, doc in snapshot}
         results = []
         for index, score in matches:
@@ -136,4 +158,5 @@ class SemanticRetriever:
                 locations=locations, timestamp_url=timestamp_url,
             ))
         return RetrievalResult(query=query.text, chunks=results, corpus_fingerprint=self.corpus_fingerprint,
-                               embedding_identity=self.embedding_identity, strategy="semantic-cosine/" + self.vector_index.identity)
+                               embedding_identity=self.embedding_identity, strategy="semantic-cosine/" + self.vector_index.identity,
+                               source_ids=query.source_ids, method_diagnostics=diagnostics)

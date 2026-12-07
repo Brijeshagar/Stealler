@@ -12,7 +12,10 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
-from app.core.types import SourceStatus, SourceType, utc_now
+from app.core.types import (
+    ConversationMessageRole, ConversationMessageStatus, ConversationMode,
+    SourceStatus, SourceType, utc_now,
+)
 from app.core.compression import CompressedContent, decompress_text
 
 
@@ -152,3 +155,104 @@ class Document(Base):
     def content(self) -> str:
         """Maintain the readable-document interface without a duplicate plaintext column."""
         return self.stored_content.text
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        CheckConstraint("length(trim(title)) BETWEEN 1 AND 200", name="ck_conversation_title"),
+        Index("ix_conversations_updated", "updated_at", "id"),
+        Index("ix_conversations_mode_updated", "mode", "updated_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    title: Mapped[str] = mapped_column(String(200))
+    mode: Mapped[ConversationMode] = mapped_column(Enum(
+        ConversationMode, native_enum=False, create_constraint=True, validate_strings=True,
+        values_callable=lambda values: [value.value for value in values], name="conversation_mode",
+    ))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
+
+
+class ConversationMessage(Base):
+    __tablename__ = "conversation_messages"
+    __table_args__ = (
+        CheckConstraint("length(content) <= 6000", name="ck_conversation_message_content_length"),
+        Index("ix_conversation_messages_order", "conversation_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    role: Mapped[ConversationMessageRole] = mapped_column(Enum(
+        ConversationMessageRole, native_enum=False, create_constraint=True, validate_strings=True,
+        values_callable=lambda values: [value.value for value in values], name="conversation_message_role",
+    ))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    completion_status: Mapped[ConversationMessageStatus] = mapped_column(Enum(
+        ConversationMessageStatus, native_enum=False, create_constraint=True, validate_strings=True,
+        values_callable=lambda values: [value.value for value in values], name="conversation_message_status",
+    ), default=ConversationMessageStatus.COMPLETED)
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    source_refs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+
+
+class IdeaFeedback(Base):
+    __tablename__ = "idea_feedback"
+    __table_args__ = (
+        UniqueConstraint("message_id", "idea_id", name="uq_idea_feedback_target"),
+        CheckConstraint("rating IS NULL OR (rating BETWEEN 1 AND 5)", name="ck_idea_feedback_rating"),
+        CheckConstraint("comment IS NULL OR length(comment) <= 2000", name="ck_idea_feedback_comment_length"),
+        Index("ix_idea_feedback_conversation", "conversation_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("conversation_messages.id", ondelete="CASCADE"), index=True)
+    idea_id: Mapped[str] = mapped_column(String(64))
+    rating: Mapped[int | None] = mapped_column(Integer)
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    comment: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
+
+
+class IdeaRevision(Base):
+    __tablename__ = "idea_revisions"
+    __table_args__ = (
+        UniqueConstraint("parent_message_id", "root_idea_id", "revision_number", name="uq_idea_revision_number"),
+        CheckConstraint("revision_number >= 1", name="ck_idea_revision_number"),
+        CheckConstraint("instruction IS NULL OR length(instruction) <= 2000", name="ck_idea_revision_instruction_length"),
+        Index("ix_idea_revisions_conversation_order", "conversation_id", "created_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    parent_message_id: Mapped[str] = mapped_column(ForeignKey("conversation_messages.id", ondelete="CASCADE"), index=True)
+    parent_idea_id: Mapped[str] = mapped_column(String(64), index=True)
+    root_idea_id: Mapped[str] = mapped_column(String(64), index=True)
+    revision_number: Mapped[int] = mapped_column(Integer)
+    instruction: Mapped[str | None] = mapped_column(Text)
+    source_ids: Mapped[list[str] | None] = mapped_column(JSON)
+    feedback_snapshot_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    result_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+
+
+class SavedIdea(Base):
+    """Minimal bookmark table supporting both original ideas and refined versions."""
+
+    __tablename__ = "saved_ideas"
+    __table_args__ = (
+        UniqueConstraint("message_id", "idea_id", name="uq_saved_idea_target"),
+        Index("ix_saved_ideas_created", "created_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"), index=True)
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("conversation_messages.id", ondelete="SET NULL"), index=True)
+    revision_id: Mapped[str | None] = mapped_column(ForeignKey("idea_revisions.id", ondelete="SET NULL"), index=True)
+    idea_id: Mapped[str] = mapped_column(String(64), index=True)
+    idea_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

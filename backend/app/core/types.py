@@ -20,5 +20,23 @@ class SourceType(StrEnum):
     MARKDOWN = "markdown"
 
 
+class ConversationMode(StrEnum):
+    CHAT = "chat"
+    IDEAS = "ideas"
+
+
+class ConversationMessageRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class ConversationMessageStatus(StrEnum):
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INCOMPLETE = "incomplete"
+    CANCELLED = "cancelled"
+
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)

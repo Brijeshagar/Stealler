@@ -7,7 +7,7 @@ from sqlalchemy.engine import Connection
 
 from app.core.compression import CompressedContent, compress_text, decompress_text
 from app.core.errors import ContentIntegrityError, SchemaVersionError
-from app.db.models import Document, StoredContent
+from app.db.models import Conversation, ConversationMessage, Document, IdeaFeedback, IdeaRevision, SavedIdea, StoredContent
 
 
 def migrate_v1_to_v2(connection: Connection) -> None:
@@ -50,3 +50,42 @@ def migrate_v1_to_v2(connection: Connection) -> None:
         raise ContentIntegrityError("Migration foreign-key verification failed.")
     if set(inspect(connection).get_table_names()) != {"sources", "documents", "document_contents"}:
         raise SchemaVersionError("Migration produced an unexpected schema.")
+
+
+def migrate_v2_to_v3(connection: Connection) -> None:
+    """Add persistent conversations without changing or referencing source records."""
+    if set(inspect(connection).get_table_names()) != {"sources", "documents", "document_contents"}:
+        raise SchemaVersionError("Version 2 schema is unrecognized; conversation migration stopped.")
+    Conversation.__table__.create(connection)
+    ConversationMessage.__table__.create(connection)
+    if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+        raise ContentIntegrityError("Conversation migration foreign-key verification failed.")
+    if set(inspect(connection).get_table_names()) != {
+        "sources", "documents", "document_contents", "conversations", "conversation_messages",
+    }:
+        raise SchemaVersionError("Conversation migration produced an unexpected schema.")
+
+
+def migrate_v3_to_v4(connection: Connection) -> None:
+    """Add persistent idea feedback without modifying existing sources or messages."""
+    expected_v3 = {"sources", "documents", "document_contents", "conversations", "conversation_messages"}
+    if set(inspect(connection).get_table_names()) != expected_v3:
+        raise SchemaVersionError("Version 3 schema is unrecognized; idea feedback migration stopped.")
+    IdeaFeedback.__table__.create(connection)
+    if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+        raise ContentIntegrityError("Idea feedback migration foreign-key verification failed.")
+    if set(inspect(connection).get_table_names()) != expected_v3 | {"idea_feedback"}:
+        raise SchemaVersionError("Idea feedback migration produced an unexpected schema.")
+
+
+def migrate_v4_to_v5(connection: Connection) -> None:
+    """Add persistent idea revisions and minimal saved ideas bookmarks."""
+    expected_v4 = {"sources", "documents", "document_contents", "conversations", "conversation_messages", "idea_feedback"}
+    if set(inspect(connection).get_table_names()) != expected_v4:
+        raise SchemaVersionError("Version 4 schema is unrecognized; idea refinement migration stopped.")
+    IdeaRevision.__table__.create(connection)
+    SavedIdea.__table__.create(connection)
+    if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+        raise ContentIntegrityError("Idea refinement migration foreign-key verification failed.")
+    if set(inspect(connection).get_table_names()) != expected_v4 | {"idea_revisions", "saved_ideas"}:
+        raise SchemaVersionError("Idea refinement migration produced an unexpected schema.")

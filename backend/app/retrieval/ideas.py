@@ -9,13 +9,14 @@ from pydantic import ValidationError
 from app.core.types import SourceType
 from app.core.youtube_urls import parse_youtube_url
 from app.llm.idea_generation import idea_generation_request, parse_idea_draft
-from app.llm.prompts import answer_quote_options, understanding_request
+from app.llm.prompts import answer_quote_options
 from app.llm.providers import LLMProvider
+from app.domain.conversation_schemas import ConversationContextMessage
+from app.retrieval.conversation_understanding import resolve_conversation_query
 from app.retrieval.contracts import (
     CitedSource,
     IdeaGenerationResult,
     IntelligenceError,
-    QueryInterpretation,
     RetrievalQuery,
     Retriever,
 )
@@ -29,27 +30,36 @@ class IdeaGenerationService:
             raise ValueError("Invalid evidence context budget.")
         self.retriever, self.llm, self.context_characters = retriever, llm, context_characters
 
-    def generate(self, query: RetrievalQuery) -> IdeaGenerationResult:
+    def generate(
+        self, query: RetrievalQuery, *,
+        conversation_history: list[ConversationContextMessage] | None = None,
+    ) -> IdeaGenerationResult:
         start = time.monotonic()
         warnings: list[str] = []
         interpretation = None
+        retrieval_query = query
+        response_history = None
         context = []
         diagnostics = {"prompt_version": "grounded-ideas-v1", "llm": self.llm.identity,
                        "top_k": query.top_k, "min_score": query.min_score,
                        "context_budget": self.context_characters}
+        if query.source_ids is not None:
+            diagnostics["source_ids"] = list(query.source_ids)
         try:
-            try:
-                interpretation = QueryInterpretation.model_validate_json(
-                    self.llm.generate(understanding_request(query.text)),
-                )
-            except (IntelligenceError, ValidationError, ValueError, TypeError):
-                warnings.append("Query understanding failed; idea generation used the original user request.")
-                logger.info("Query interpretation unavailable; using raw idea-generation request")
+            if query.source_ids != []:
+                resolution = resolve_conversation_query(query.text, conversation_history, self.llm)
+                interpretation = resolution.interpretation
+                response_history = resolution.response_history
+                retrieval_query = query.model_copy(update={"text": resolution.standalone_query})
+                if resolution.warning:
+                    warnings.append(resolution.warning)
+                    logger.info("Idea query interpretation unavailable or ambiguous; using safe request text")
 
-            retrieval = self.retriever.retrieve(query)
+            retrieval = self.retriever.retrieve(retrieval_query)
             diagnostics.update({"corpus_fingerprint": retrieval.corpus_fingerprint,
                                 "embedding": retrieval.embedding_identity,
                                 "retrieval_strategy": retrieval.strategy})
+            diagnostics["retrieval_methods"] = retrieval.method_diagnostics
             used = 0
             for chunk in retrieval.chunks:
                 if used + len(chunk.text) > self.context_characters:
@@ -66,11 +76,12 @@ class IdeaGenerationService:
                     question=query.text,
                     interpretation=interpretation,
                     limitation="No relevant stored evidence was retrieved, so no ideas can be grounded.",
+                    source_ids=query.source_ids,
                     warnings=warnings,
                     diagnostics=diagnostics,
                 )
 
-            raw = self.llm.generate(idea_generation_request(query.text, interpretation, context))
+            raw = self.llm.generate(idea_generation_request(query.text, interpretation, context, response_history))
             ideas, limitation = parse_idea_draft(raw, context)
             diagnostics["elapsed_seconds"] = round(time.monotonic() - start, 3)
             if limitation:
@@ -81,6 +92,7 @@ class IdeaGenerationService:
                     retrieved_context=context,
                     interpretation=interpretation,
                     limitation=limitation,
+                    source_ids=query.source_ids,
                     warnings=warnings,
                     diagnostics=diagnostics,
                 )
@@ -122,6 +134,7 @@ class IdeaGenerationService:
                 sources=list(cited.values()),
                 retrieved_context=context,
                 interpretation=interpretation,
+                source_ids=query.source_ids,
                 warnings=warnings,
                 diagnostics=diagnostics,
             )
@@ -137,6 +150,7 @@ class IdeaGenerationService:
             question=query.text,
             retrieved_context=context,
             interpretation=interpretation,
+            source_ids=query.source_ids,
             warnings=warnings,
             error_code=failure.code,
             limitation=failure.message,

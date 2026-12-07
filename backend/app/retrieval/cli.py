@@ -22,10 +22,19 @@ def main() -> int:
     parser.add_argument("--rebuild", action="store_true")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--min-score", type=float, default=0.25)
+    parser.add_argument("--retrieval-mode", choices=["semantic", "keyword", "hybrid"],
+                        default=os.environ.get("STEALLER_RETRIEVAL_MODE", "hybrid"))
+    parser.add_argument("--rrf-semantic-weight", type=float,
+                        default=float(os.environ.get("STEALLER_RRF_SEMANTIC_WEIGHT", "1")))
+    parser.add_argument("--rrf-keyword-weight", type=float,
+                        default=float(os.environ.get("STEALLER_RRF_KEYWORD_WEIGHT", "1")))
+    parser.add_argument("--rrf-constant", type=int, default=int(os.environ.get("STEALLER_RRF_CONSTANT", "60")))
     parser.add_argument("--ollama-model", default=os.environ.get("STEALLER_OLLAMA_MODEL"))
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--output-tokens", type=int, help="Ollama response token limit (defaults to 3000 for rank, 1800 otherwise)")
+    parser.add_argument("--context-tokens", type=int, default=int(os.environ.get("STEALLER_OLLAMA_CONTEXT_TOKENS", "8192")),
+                        help="Ollama context window (default 8192; lower it if local VRAM is constrained)")
     parser.add_argument("--output", type=Path, help="Optionally save a new JSON run record; existing files are never overwritten")
     args = parser.parse_args()
     if args.command != "index" and not args.question:
@@ -52,6 +61,11 @@ def main() -> int:
             ollama_url=args.ollama_url,
             timeout_seconds=args.timeout,
             output_tokens=output_tokens,
+            context_tokens=args.context_tokens,
+            retrieval_mode=args.retrieval_mode,
+            rrf_semantic_weight=args.rrf_semantic_weight,
+            rrf_keyword_weight=args.rrf_keyword_weight,
+            rrf_constant=args.rrf_constant,
         ))
         if args.command == "index":
             data, exit_code = {"success": True, **runtime.index_info}, 0

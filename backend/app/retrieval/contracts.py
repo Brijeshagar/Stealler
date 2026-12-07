@@ -15,10 +15,27 @@ class IntelligenceError(SteallerError):
         self.message = message
 
 
+def normalize_source_ids(value: list[str] | None) -> list[str] | None:
+    """Validate, strip, and deduplicate optional source ID lists without coalescing [] to None."""
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        source_id = item.strip()
+        if not source_id or len(source_id) > 64:
+            raise ValueError("Each source_id must contain 1 to 64 non-whitespace characters.")
+        if source_id not in seen:
+            seen.add(source_id)
+            cleaned.append(source_id)
+    return cleaned
+
+
 class RetrievalQuery(Contract):
     text: str = Field(min_length=1, max_length=6000)
     top_k: int = Field(default=5, ge=1, le=50)
     min_score: float = Field(default=0.25, ge=-1, le=1)
+    source_ids: list[str] | None = Field(default=None, max_length=200)
 
     @field_validator("text")
     @classmethod
@@ -26,6 +43,11 @@ class RetrievalQuery(Contract):
         if not value.strip():
             raise ValueError("Question cannot be blank.")
         return value
+
+    @field_validator("source_ids")
+    @classmethod
+    def valid_source_ids(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_source_ids(value)
 
 
 class ChunkReference(Contract):
@@ -45,6 +67,10 @@ class RetrievedChunk(ChunkReference):
     score: float = Field(ge=-1, le=1)
     locations: list[DocumentLocation] = Field(default_factory=list)
     timestamp_url: str | None = None
+    retrieval_methods: list[Literal["semantic", "keyword"]] = Field(default_factory=list, max_length=2)
+    semantic_rank: int | None = Field(default=None, ge=1)
+    keyword_rank: int | None = Field(default=None, ge=1)
+    fusion_score: float | None = Field(default=None, ge=0)
 
 
 class RetrievalResult(Contract):
@@ -53,6 +79,8 @@ class RetrievalResult(Contract):
     corpus_fingerprint: str
     embedding_identity: dict[str, str | int]
     strategy: str = "semantic-cosine"
+    source_ids: list[str] | None = None
+    method_diagnostics: dict[str, object] = Field(default_factory=dict)
 
 
 class Retriever(Protocol):
@@ -63,6 +91,13 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 IdeaApproach = Literal["documentation", "testing", "validation_tooling", "education", "workflow"]
 
 
+class ResolvedReference(Contract):
+    """A conversational reference and its verbatim target from prior context."""
+
+    mention: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    resolved_to: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
 class QueryInterpretation(Contract):
     intent: ShortText
     task_type: Literal["creative", "research", "decision"]
@@ -70,6 +105,14 @@ class QueryInterpretation(Contract):
     domain: ShortText
     constraints: list[ShortText] = Field(max_length=15)
     desired_output: ShortText
+    # Defaults preserve the existing interpretation contract; the resolver fills these consistently.
+    main_topic: ShortText | None = None
+    entities: list[ShortText] = Field(default_factory=list, max_length=20)
+    resolved_references: list[ResolvedReference] = Field(default_factory=list, max_length=8)
+    ambiguous_references: list[ShortText] = Field(default_factory=list, max_length=8)
+    standalone_query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)] | None = None
+    expected_output_format: ShortText | None = None
+    requires_context: bool | None = None
 
 
 class EvidenceQuote(Contract):
@@ -110,6 +153,7 @@ class AnswerResult(Contract):
     sources: list[CitedSource] = Field(default_factory=list)
     retrieved_context: list[RetrievedChunk] = Field(default_factory=list)
     uncertainty: str = "Generated claims require verification; similarity and fluency are not factual confidence."
+    source_ids: list[str] | None = None
     warnings: list[str] = Field(default_factory=list)
     error_code: str | None = None
     diagnostics: dict[str, object] = Field(default_factory=dict)
@@ -132,6 +176,7 @@ class IdeaGenerationResult(Contract):
     retrieved_context: list[RetrievedChunk] = Field(default_factory=list)
     interpretation: QueryInterpretation | None = None
     limitation: str | None = None
+    source_ids: list[str] | None = None
     warnings: list[str] = Field(default_factory=list)
     error_code: str | None = None
     diagnostics: dict[str, object] = Field(default_factory=dict)
@@ -163,6 +208,7 @@ class IdeaEvaluationResult(Contract):
     interpretation: QueryInterpretation | None = None
     limitation: str | None = None
     score_scale: str = IDEA_EVALUATION_SCORE_SCALE
+    source_ids: list[str] | None = None
     warnings: list[str] = Field(default_factory=list)
     error_code: str | None = None
     diagnostics: dict[str, object] = Field(default_factory=dict)
@@ -193,6 +239,7 @@ class RankingWeights(Contract):
 
 
 class RankedIdea(Contract):
+    idea_id: str | None = Field(default=None, min_length=1, max_length=64)
     rank: int = Field(ge=1)
     aggregate_score: float = Field(ge=1, le=5)
     idea: GeneratedIdea
@@ -211,6 +258,7 @@ class IdeaRankingResult(Contract):
     success: bool
     status: Literal["ranked", "insufficient_evidence", "failed"]
     question: str
+    message_id: str | None = None
     ranked_ideas: list[RankedIdea] = Field(default_factory=list)
     tradeoffs: list[TradeoffInsight] = Field(default_factory=list)
     weights: RankingWeights = Field(default_factory=RankingWeights)
@@ -220,6 +268,7 @@ class IdeaRankingResult(Contract):
     retrieved_context: list[RetrievedChunk] = Field(default_factory=list)
     interpretation: QueryInterpretation | None = None
     limitation: str | None = None
+    source_ids: list[str] | None = None
     warnings: list[str] = Field(default_factory=list)
     error_code: str | None = None
     diagnostics: dict[str, object] = Field(default_factory=dict)

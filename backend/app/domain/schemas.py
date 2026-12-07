@@ -152,6 +152,19 @@ class DocumentRecord(NormalizedDocument):
     compressed_bytes: int
 
 
+class DocumentVersionSummary(MetadataContract):
+    """Version metadata without decompressed document content or storage internals."""
+
+    id: str
+    version: int = Field(ge=1)
+    title: str | None
+    language: str | None
+    mime_type: str
+    extracted_at: datetime
+    created_at: datetime
+    is_active: bool
+
+
 class CompletionResult(Contract):
     source: SourceRecord
     document: DocumentRecord

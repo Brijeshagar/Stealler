@@ -31,6 +31,11 @@ class ApiSettings:
                 timeout_seconds=float(os.environ.get("STEALLER_OLLAMA_TIMEOUT", "120")),
                 output_tokens=int(os.environ.get("STEALLER_OLLAMA_OUTPUT_TOKENS", "3000")),
                 context_characters=int(os.environ.get("STEALLER_CONTEXT_CHARACTERS", "8000")),
+                context_tokens=int(os.environ.get("STEALLER_OLLAMA_CONTEXT_TOKENS", "8192")),
+                retrieval_mode=os.environ.get("STEALLER_RETRIEVAL_MODE", "hybrid"),
+                rrf_semantic_weight=float(os.environ.get("STEALLER_RRF_SEMANTIC_WEIGHT", "1")),
+                rrf_keyword_weight=float(os.environ.get("STEALLER_RRF_KEYWORD_WEIGHT", "1")),
+                rrf_constant=int(os.environ.get("STEALLER_RRF_CONSTANT", "60")),
             ),
             port=port,
         )

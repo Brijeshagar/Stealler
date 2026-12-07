@@ -28,7 +28,15 @@ def test_ollama_local_request_contract_and_no_tools():
     assert payload["stream"] is False and payload["think"] is False
     assert payload["model"] == "test-local" and payload["format"] == {"type": "object"}
     assert payload["options"]["temperature"] == 0 and "tools" not in payload
+    assert payload["options"]["num_ctx"] == 8192
     assert [message["role"] for message in payload["messages"]] == ["system", "user"]
+
+
+def test_ollama_context_window_can_be_reduced_explicitly():
+    transport = FakeTransport(response())
+    provider = OllamaProvider(OllamaConfig(model="test-local", context_tokens=4096), transport=transport)
+    provider.generate(request())
+    assert json.loads(transport.requests[0]["body"])["options"]["num_ctx"] == 4096
 
 
 @pytest.mark.parametrize("url", ["https://ollama.com", "http://192.168.1.1:11434", "http://example.com", "file:///secret",

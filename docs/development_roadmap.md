@@ -1,55 +1,62 @@
 # Development Roadmap
 
-## Phase 0 — architecture (complete)
+This roadmap tracks implemented milestones, current limitations, and deferred future enhancements for STEALLER. Claims regarding completed features reflect verified codebase state and the current regression baseline (**530 backend pytest tests passed**, **70 non-live frontend Playwright tests passed**, **SQLite schema version 5**).
 
-Create repository documentation, entities, interfaces, schema, boundaries, testing approach, and experimental plan.
+## Completed phases & milestones
 
-## Phase 1 — persistence and source lifecycle (complete)
+### Phase 0 — Architecture & specification (complete)
+Established package boundaries, domain entities, SQLite storage contracts, security/SSRF rules, local-first LLM rules, and historical experiment documentation ([requirements.md](requirements.md), [experiment_plan.md](experiment_plan.md)).
 
-Implemented the installable Python package, configurable SQLite path, version-1 bootstrap, source/document models and repositories, explicit transaction handling, source lifecycle service, normalized document contracts, versioning, hashing, duplicate detection, and tests. Verification at this milestone: 80 tests passed on native Windows Python 3.12.14; dependency consistency check passed. The first schema upgrade was introduced in Phase 2A.
+### Phase 1 — Persistence & source lifecycle (complete)
+Implemented the installable Python package, schema v1 bootstrap, SQLAlchemy models/repositories, `BEGIN IMMEDIATE` transaction management, `SourceService` CRUD/lifecycle rules, Unicode NFC/LF normalization, SHA-256 content hashing, duplicate detection, and initial 80-test suite.
 
-Phase 1 introduced SQLAlchemy and Pydantic, plus optional pytest. The public surface is a Python service and a database initialization CLI.
+### Phase 2A — Webpage ingestion & compressed storage (complete)
+Implemented SSRF-hardened `SafeHttpFetcher` / DNS-pinned sockets, Trafilatura HTML-to-Markdown adapter, schema v2 (`document_contents` shared `zlib` blobs with exact hash/byte verification), and transactional v1→v2 migration ([phase2a.md](phase2a.md)).
 
-## Phase 2A — webpage ingestion and efficient storage (complete)
+### Phase 2B — YouTube transcript ingestion (complete)
+Added canonical video ID normalization (`watch`, `youtu.be`, `Shorts`), `youtube-transcript-api` extraction with strict same-video HTTPS transport isolation, segment timing/location preservation (`timestamped-transcript-v1`), optional oEmbed metadata, and content versioning on transcript/timing updates ([phase2b.md](phase2b.md)).
 
-Implemented a safe public-webpage fetcher, Trafilatura adapter, lifecycle orchestration, structured results, and ingestion/inspection CLI. Introduced schema version 2 with shared zlib content, SHA-256 deduplication, byte-length/hash verification, and a transactional migration preserving Phase 1 data. No raw HTML is stored.
+### Local LLM, RAG & Hybrid Retrieval (complete)
+- Implemented `OllamaProvider` (verified with local `qwen3:8b`, offline `STEALLER_ALLOW_MODEL_DOWNLOAD=false`, 8,192 context tokens) and deterministic `FakeLLM` / `FakeEmbedding` test doubles.
+- Built `SentenceTransformerEmbeddings` (`all-MiniLM-L6-v2`), `FaissVectorIndex`, `.npz` manifest/vector cache with corpus fingerprinting, contentless SQLite `FTS5` `KeywordRetriever`, and Reciprocal Rank Fusion (`HybridRetriever`).
+- Implemented grounded `AnswerService` (exact quote/substring citation verification), `IdeaGenerationService`, `IdeaEvaluationService` (`1–5` scoring with supporting quotes), and deterministic weighted `IdeaRankingService`.
 
-Verification: 182 tests pass; dependency consistency passes. The live IANA example persisted 870 normalized UTF-8 bytes as a 463-byte compressed payload, verified decompression, and reused the same document on a second successful ingestion. Full commands, changed files, and limits are in [phase2a.md](phase2a.md).
+### Loopback FastAPI & Knowledge Vault (complete)
+Implemented loopback-only FastAPI application (`app.api.main`), shared `IntelligenceRuntime` with in-process operation lock, live `/api/v1/sources/webpage` & `/api/v1/sources/youtube` endpoints, and full Knowledge Vault endpoints (`/api/v1/sources*`) for browsing, filtering, sorting, document versions, bounded previews, chunk inspection, updates, and reference-safe deletions.
 
-## Phase 2B — YouTube transcript ingestion (complete)
+### Persistent Conversations & Follow-Up Understanding (complete)
+Added SQLite schema v3 (`conversations`, `conversation_messages`), conversation CRUD + cooperative cancel endpoint, crash recovery for interrupted `pending` turns, and bounded follow-up resolution (`resolve_conversation_query`) that validates resolved targets against supplied history without treating prior assistant prose as factual evidence.
 
-Implemented strict watch/youtu.be/Shorts URL identity, youtube-transcript-api caption extraction, optional oEmbed metadata, ordered timestamped text and locations, safe same-video endpoint restrictions, bounded requests/transcripts, and explicit failures. Webpage and YouTube adapters share one ingestion coordinator and protected transport. Existing schema 2, migration, repositories, compression, deduplication, and document versioning are reused unchanged.
+### Modern Responsive Frontend Workspace (complete)
+Built zero-framework modular Vite + ES-module workspace (`frontend/src/`) featuring dedicated **Chat** and **Idea Studio** modes, **My Library** source manager, **Conversation History** drawer, individually clickable `[E#]` inline citations, auto-opening **Sources used** drawer, elapsed-time feedback, mobile/tablet/desktop responsive layouts, strict Vite local-origin + allowlist proxy, and automated backend-fixture contract checking.
 
-Verification: 291 tests pass, including all 182 Phase 2A tests; dependency consistency passes. The live freeCodeCamp Python-course example preserved 2,935 segments, stored 355,010 UTF-8 bytes as 88,146 compressed bytes, verified readback, and reused the same source/document through its youtu.be alias. Commands, changed files, and limitations are in [phase2b.md](phase2b.md).
+### Source Selection & Drag-and-Drop Scoping (complete)
+Added `source_ids` support across semantic FAISS pre-filtering (`allowed_indices`), contentless FTS5 `chunk_sources` pre-filtering, Chat/Ideas persistence, and a collapsible Source Picker UI with searchable checkboxes, removable chips, empty-selection protection, drag-and-drop from **My Library**, and mobile/keyboard click alternatives.
 
-Work stops after Phase 2B. PDFs, other document adapters, embeddings, FAISS, RAG, LLMs, frontend, and idea synthesis remain out of scope and require separate authorization.
+### Idea Ratings, Refinement & Saved Ideas Collection (complete)
+- Added SQLite schema v4 (`idea_feedback`) and schema v5 (`idea_revisions`, `saved_ideas`) with verified transactional migrations (`v1→v2→v3→v4→v5`).
+- Implemented persistent 1–5 star ratings, bounded feedback tags, and written comments per idea (`PUT`/`DELETE .../feedback`), kept strictly separate from AI evaluation scores.
+- Implemented single-idea AI refinement (`POST .../refine`) supporting repeated revisions, parent/root tracking, feedback snapshots, explicit/inherited `source_ids` scoping, citation validation, evaluation, and side-by-side comparison tabs.
+- Implemented the **Saved Ideas** collection (`POST`/`GET`/`DELETE /api/v1/saved-ideas`), bookmark toggles on original and refined idea cards, search/sort/pagination, jump-back navigation to originating revisions, and orphaned snapshot display when parent conversations are deleted.
 
-## Phase 3 — local LLM and knowledge extraction
+### Windows One-Command Startup & Final Regression Stabilization (complete)
+Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with Ollama readiness checks, non-`C:` logging, port-conflict detection, and PID/creation-tick ownership tracking. Completed final regression testing (**530 backend passed**, **70 non-live frontend passed**, schema v5 integrity/FK/index verified).
 
-Add Ollama provider, fake provider, structured extraction schemas, validation, and provenance persistence.
+---
 
-## Phase 4 — conventional RAG
+## Remaining limitations (current release)
 
-Add chunking, FTS5, Sentence Transformers, FAISS, score normalization, and cited context assembly.
+- **Single-user loopback deployment only:** No authentication, authorization roles, HTTPS termination, or multi-user data separation. Not hardened or intended for public hosting.
+- **Supported source formats:** UI and HTTP ingestion support HTTP(S) webpages and YouTube transcripts (`watch`, `youtu.be`, `Shorts` with available captions). Direct PDF uploads, DOCX/Markdown file ingestion UI, and local folder indexing are not yet implemented.
+- **Synchronous local inference:** Blocking Ollama HTTP generation holds the runtime lock and cannot be preempted mid-generation; cancellation stops browser waiting and prevents storing late assistant results.
+- **No external corpus search/live verification in CI:** The automated regression baseline uses deterministic mocks/fakes (`530` backend, `70` non-live frontend). Updated live Playwright specs (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology but have not yet been rerun against live Ollama/network.
+- **Heuristic extraction & LLM judgment bounds:** Webpage extraction is heuristic, YouTube retrieval requires captions without upstream restrictions, and AI scores/claims remain unverified decision support.
 
-## Phase 5 — structured retrieval
+---
 
-Add concept/relationship retrieval and bounded multi-hop exploration.
+## Deferred future enhancements
 
-## Phase 6 — hybrid synthesis
-
-Combine strategies behind explicit configuration and store structured generated ideas with evidence.
-
-## Phase 7 — approved folders
-
-Implement the standalone read-only folder indexer, exclusions, change detection, removal, and security tests.
-
-## Phase 8 — frontend
-
-Build the Next.js dark-mode interface around working backend contracts.
-
-## Phase 9 — evaluation and release hardening
-
-Run benchmark corpora, citation/provenance checks, failure tests, documentation review, and local deployment demonstration.
-
-Each phase ends with tests, documentation updates, and a verified summary. No later phase is implied to be implemented by this document.
+- **Local document & folder indexing:** Read-only approved-folder ingestion with canonical path enforcement, hidden/secret file exclusions, and PDF/TXT/Markdown adapters exposed via UI upload/folder workflows.
+- **Structured knowledge extraction:** Persisting extracted entities and typed directed concept edges (`knowledge_items`, `knowledge_relationships`) for bounded multi-hop retrieval beyond chunk vectors/keywords.
+- **Streaming & preemptive cancellation:** Token-streaming UI updates and cancellable local LLM inference execution.
+- **Retrieval benchmarking & automated live evaluations:** Fixed evaluation corpora comparing semantic-only, keyword-only, and RRF parameter settings systematically.

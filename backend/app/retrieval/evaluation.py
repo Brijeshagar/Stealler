@@ -10,6 +10,7 @@ from app.core.types import SourceType
 from app.core.youtube_urls import parse_youtube_url
 from app.llm.idea_evaluation import IDEA_EVALUATION_PROMPT_VERSION, idea_evaluation_request, parse_idea_evaluations
 from app.llm.providers import LLMProvider
+from app.domain.conversation_schemas import ConversationContextMessage
 from app.retrieval.contracts import (
     CitedSource,
     IdeaEvaluationResult,
@@ -32,6 +33,8 @@ class IdeaEvaluationService:
     def evaluate(self, generated: IdeaGenerationResult) -> IdeaEvaluationResult:
         start = time.monotonic()
         diagnostics = {"prompt_version": IDEA_EVALUATION_PROMPT_VERSION, "llm": self.llm.identity}
+        if generated.source_ids is not None:
+            diagnostics["source_ids"] = list(generated.source_ids)
         if generated.status == "insufficient_evidence":
             return IdeaEvaluationResult(
                 success=True,
@@ -40,6 +43,7 @@ class IdeaEvaluationService:
                 retrieved_context=generated.retrieved_context,
                 interpretation=generated.interpretation,
                 limitation=generated.limitation or "Idea generation reported insufficient evidence.",
+                source_ids=generated.source_ids,
                 warnings=generated.warnings,
                 diagnostics=diagnostics,
             )
@@ -51,6 +55,7 @@ class IdeaEvaluationService:
                 retrieved_context=generated.retrieved_context,
                 interpretation=generated.interpretation,
                 limitation=generated.limitation,
+                source_ids=generated.source_ids,
                 warnings=generated.warnings,
                 error_code=generated.error_code or "idea_generation_failed",
                 diagnostics=diagnostics,
@@ -71,6 +76,7 @@ class IdeaEvaluationService:
                 sources=sources,
                 retrieved_context=generated.retrieved_context,
                 interpretation=generated.interpretation,
+                source_ids=generated.source_ids,
                 warnings=generated.warnings,
                 diagnostics=diagnostics,
             )
@@ -86,6 +92,7 @@ class IdeaEvaluationService:
             question=generated.question,
             retrieved_context=generated.retrieved_context,
             interpretation=generated.interpretation,
+            source_ids=generated.source_ids,
             warnings=generated.warnings,
             error_code=failure.code,
             limitation=failure.message,
@@ -132,8 +139,11 @@ class IdeaEvaluationPipeline:
     def __init__(self, retriever: Retriever, llm: LLMProvider, *, context_characters: int = 8000) -> None:
         self.retriever, self.llm, self.context_characters = retriever, llm, context_characters
 
-    def evaluate_request(self, query: RetrievalQuery) -> IdeaEvaluationResult:
+    def evaluate_request(
+        self, query: RetrievalQuery, *,
+        conversation_history: list[ConversationContextMessage] | None = None,
+    ) -> IdeaEvaluationResult:
         generated = IdeaGenerationService(
             self.retriever, self.llm, context_characters=self.context_characters,
-        ).generate(query)
+        ).generate(query, conversation_history=conversation_history)
         return IdeaEvaluationService(self.llm).evaluate(generated)

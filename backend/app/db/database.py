@@ -14,10 +14,13 @@ from sqlalchemy.pool import ConnectionPoolEntry
 
 from app.core.errors import SchemaVersionError, StorageError
 from app.db.models import Base
-from app.db.migrations import migrate_v1_to_v2
+from app.db.migrations import migrate_v1_to_v2, migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
+SCHEMA_V2_TABLES = {"sources", "documents", "document_contents"}
+SCHEMA_V3_TABLES = SCHEMA_V2_TABLES | {"conversations", "conversation_messages"}
+SCHEMA_V4_TABLES = SCHEMA_V3_TABLES | {"idea_feedback"}
 
 
 def _configure_connection(dbapi_connection: sqlite3.Connection, _: ConnectionPoolEntry) -> None:
@@ -59,7 +62,7 @@ class Database:
         event.listen(self.engine, "begin", _begin_transaction)
 
     def initialize(self) -> None:
-        """Initialize v2, or transactionally migrate a recognized Phase 1 database."""
+        """Initialize v3, or transactionally migrate recognized earlier schemas."""
         self._initialized = False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,8 +76,32 @@ class Database:
                         connection.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     elif version == 1 and tables == {"sources", "documents"}:
                         migrate_v1_to_v2(connection)
-                        connection.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                        logger.info("Database migrated from schema 1 to 2")
+                        connection.exec_driver_sql("PRAGMA user_version = 2")
+                        migrate_v2_to_v3(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 3")
+                        migrate_v3_to_v4(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 4")
+                        migrate_v4_to_v5(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 5")
+                        logger.info("Database migrated from schema 1 to 5")
+                    elif version == 2 and tables == SCHEMA_V2_TABLES:
+                        migrate_v2_to_v3(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 3")
+                        migrate_v3_to_v4(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 4")
+                        migrate_v4_to_v5(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 5")
+                        logger.info("Database migrated from schema 2 to 5")
+                    elif version == 3 and tables == SCHEMA_V3_TABLES:
+                        migrate_v3_to_v4(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 4")
+                        migrate_v4_to_v5(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 5")
+                        logger.info("Database migrated from schema 3 to 5")
+                    elif version == 4 and tables == SCHEMA_V4_TABLES:
+                        migrate_v4_to_v5(connection)
+                        connection.exec_driver_sql("PRAGMA user_version = 5")
+                        logger.info("Database migrated from schema 4 to 5")
                     elif version != SCHEMA_VERSION or tables != expected:
                         raise SchemaVersionError(
                             "Unrecognized database schema; use a new database or an explicit migration."

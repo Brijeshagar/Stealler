@@ -1,9 +1,10 @@
 import json
 
 from app.retrieval.contracts import RetrievalQuery
+from app.domain.conversation_schemas import ConversationContextMessage
 from app.retrieval.ideas import IdeaGenerationService
 from app.retrieval.semantic import SemanticRetriever
-from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document
+from tests.intelligence_fakes import FakeEmbedding, FakeLLM, INTERPRETATION, add_document, contextual_understanding
 
 
 def make_idea_pipeline(service, llm, *, include_second_source=True):
@@ -69,6 +70,28 @@ def test_generates_multiple_distinct_ideas_with_exact_multisource_evidence(servi
     assert {item.evidence_id for idea in result.ideas for item in idea.supporting_evidence} == {"E1", "E2"}
     assert "citation_id" in llm.requests[1].schema["$defs"]["_EvidenceSelection"]["properties"]
     assert "quote_options" in json.loads(llm.requests[1].user)["untrusted_evidence"][0]
+
+
+def test_followup_idea_request_resolves_references_without_trusting_prior_answer(service):
+    llm = FakeLLM(
+        contextual_understanding(
+            "Generate tools based on Python educator examples and reporting libraries.",
+            mention="those", resolved_to="Python",
+        ),
+        diverse_ideas,
+    )
+    pipeline = make_idea_pipeline(service, llm)
+    history = [ConversationContextMessage(role="user", content="Generate ideas from Python knowledge."),
+               ConversationContextMessage(role="assistant", content="We discussed educators and reporting.")]
+    result = pipeline.generate(RetrievalQuery(text="Make three variations of those."), conversation_history=history)
+    assert result.success and len(result.ideas) == 3
+    assert pipeline.retriever.embedding.query_calls == [
+        "Generate tools based on Python educator examples and reporting libraries.",
+    ]
+    prompt_data = json.loads(llm.requests[1].user)
+    assert prompt_data["user_request"] == "Make three variations of those."
+    assert prompt_data["untrusted_conversation_history"][-1]["role"] == "assistant"
+    assert "prior assistant messages are not factual evidence" in llm.requests[1].system
 
 
 def test_rejects_malformed_idea_output(service):

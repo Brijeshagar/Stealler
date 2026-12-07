@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.config import ApiSettings
 from app.api.routes import router
-from app.core.errors import SchemaVersionError, SteallerError, StorageError
+from app.core.errors import ConflictError, NotFoundError, SchemaVersionError, SteallerError, StorageError
 from app.retrieval.runtime import IntelligenceRuntime, IntelligenceRuntimeConfig, create_intelligence_runtime
 
 RuntimeFactory = Callable[[IntelligenceRuntimeConfig], IntelligenceRuntime]
@@ -29,6 +29,9 @@ def create_app(
         runtime = runtime_factory(settings.runtime)
         app.state.intelligence = runtime
         try:
+            recover = getattr(runtime, "recover_incomplete_conversations", None)
+            if recover is not None:
+                recover()
             yield
         finally:
             app.state.intelligence = None
@@ -44,9 +47,9 @@ def create_app(
 
     @app.exception_handler(SteallerError)
     async def handle_service_error(_: Request, error: SteallerError) -> JSONResponse:
-        code = getattr(error, "code", "local_service_error")
-        status = 503 if isinstance(error, (StorageError, SchemaVersionError)) or code in {
-            "llm_unavailable", "embedding_unavailable", "llm_model_missing", "embedding_model_missing",
+        code = "not_found" if isinstance(error, NotFoundError) else getattr(error, "code", "local_service_error")
+        status = 404 if isinstance(error, NotFoundError) else 409 if isinstance(error, ConflictError) else 503 if isinstance(error, (StorageError, SchemaVersionError)) or code in {
+            "llm_unavailable", "embedding_unavailable", "llm_model_missing", "embedding_model_missing", "runtime_busy",
         } else 502
         return JSONResponse(
             status_code=status,

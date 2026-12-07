@@ -37,7 +37,19 @@ class FakeEmbedding:
 
 
 INTERPRETATION = {"intent": "understand", "task_type": "research", "topics": ["Python"], "domain": "programming",
-                  "constraints": [], "desired_output": "explanation"}
+                  "constraints": [], "desired_output": "explanation", "main_topic": "Python",
+                  "entities": ["Python"], "resolved_references": [], "ambiguous_references": [],
+                  "expected_output_format": "explanation", "requires_context": False}
+
+
+def contextual_understanding(standalone_query, *, mention, resolved_to, **overrides):
+    interpretation = {
+        **INTERPRETATION,
+        "resolved_references": [{"mention": mention, "resolved_to": resolved_to}],
+        "requires_context": True,
+    }
+    interpretation.update(overrides)
+    return {"standalone_query": standalone_query, "interpretation": interpretation}
 
 
 class FakeLLM:
