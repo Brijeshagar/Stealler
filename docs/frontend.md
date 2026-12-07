@@ -35,9 +35,9 @@ The STEALLER frontend (`frontend/`) is a single-page modular workspace built wit
    - Dedicated grid/list view shows badge (`Original` vs `Revision N`), title, summary, originating conversation context, AI score, user star rating/tags/comment, saved date, collapsible rationale/evidence, search input, sort selector (`Newest saved`, `Oldest saved`, `Highest AI score`, `Lowest AI score`, `Highest rating`, `Lowest rating`), and pagination.
    - Bookmarks from deleted conversations display **`Original chat deleted`** while keeping full saved scores/feedback/evidence snapshots intact (`Open conversation & revisions` hidden when orphaned). Removing a bookmark (`DELETE /api/v1/saved-ideas/{id}`) never deletes originating ideas or revisions.
 
-7. **My Library (`frontend/src/vault.js`) & Conversation History (`frontend/src/history.js`):**
+7. **My Library (`frontend/src/vault.js`) & Conversation Management (`frontend/src/history.js`, `frontend/src/conversation-ui.js`):**
    - **My Library:** Prominent **＋ Add Source** control (ingests webpage/YouTube URL without calling Ollama), search, type/status filter, sorting, pagination, bounded document preview/versions/indexed chunk inspector, title/metadata editing, and confirmed source deletion.
-   - **Conversation History:** Sidebar **Recent chats** + **All history** slide-over drawer to start new Chat / Idea Studio sessions, resume saved sessions cleanly (auto-selecting latest valid ranked result and restoring source selection/feedback/revisions/bookmarks), rename, or delete conversations without touching Library sources.
+   - **Conversation Management & History:** Sidebar **Recent chats** with **Show older** pagination (`15` per page), active conversation highlight (including pinned indicator when inspecting an older chat), surfaced sidebar/API errors instead of silent failures, searchable/paginated **All history** drawer (`Active` badge), consistent three-dot (`⋮`) menus (sidebar, History, and conversation header) for inline **Rename** (`Enter` save / `Escape` cancel synced across all views) and **Delete** via an accessible in-app confirmation dialog, concise automatic 3–7 word titles for new Chat & Idea Studio conversations, and isolated view switching during background generation with active-chat delete protection.
 
 8. **Responsive Layout & Safety:**
    - Dedicated desktop, tablet, and mobile (`390px` viewport verified without horizontal overflow) layouts with collapsible desktop sidebar and slide-over mobile navigation drawer.
@@ -79,7 +79,7 @@ Run from the repository root in PowerShell (invoking Node directly avoids blocke
 # 1. Validate browser fixtures against Python contracts
 .\.venv\Scripts\python.exe frontend\tests\check_contracts.py
 
-# 2. Run all 70 non-live Playwright specs (uses Microsoft Edge on Windows via playwright.config.js)
+# 2. Run all 73 non-live Playwright specs (uses Microsoft Edge on Windows via playwright.config.js)
 Set-Location frontend
 node .\scripts\run-playwright.js
 
@@ -89,8 +89,8 @@ node .\node_modules\vite\bin\vite.js build
 
 Verified baseline results:
 - `check_contracts.py`: **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`).
-- `run-playwright.js`: **70 passed, 0 failed, 0 skipped** across `workspace.spec.js`, `proxy.spec.js`, `source-selection.spec.js`, `idea-feedback.spec.js`, `idea-refinement.spec.js`, and `saved-ideas.spec.js`.
-- `vite build`: **Passed** (`14 modules transformed`, clean bundle in `frontend/dist/`).
+- `run-playwright.js`: **73 passed, 0 failed, 0 skipped** across `workspace.spec.js`, `conversation-management.spec.js`, `proxy.spec.js`, `source-selection.spec.js`, `idea-feedback.spec.js`, `idea-refinement.spec.js`, and `saved-ideas.spec.js`.
+- `vite build`: **Passed** (`15 modules transformed`, clean bundle in `frontend/dist/`).
 
 If port `5173` is already busy, set `$env:STEALLER_TEST_PORT = "5174"` before running Playwright (for non-live specs; note `proxy.spec.js` spawns its own dev/preview subprocesses on free dynamic ports). On non-Windows hosts or if Microsoft Edge is absent, install Chromium (`npx playwright install chromium`) and clear/override `PLAYWRIGHT_CHANNEL`.
 
@@ -104,15 +104,15 @@ Set-Location frontend
 node .\scripts\run-playwright.js --config playwright.live.config.js
 ```
 
-> **Verification status:** Outdated UI selectors in `workspace.live.spec.js` and `ingestion.live.spec.js` were updated to match modern terminology (`"Ready to use"`, `"Idea Studio"`, `"Your question"`, `#toggle-sources`, `"Originality"`/`"Ease of implementation"`/`"Potential impact"`), **but these live specs were not rerun** as part of the final Task 14B regression suite (only the 70-test non-live suite was run). Live verification for Saved Ideas (`live_verify_13.mjs`, 0 AI calls) ran cleanly against live backend/frontend during Task 13.
+> **Verification status:** Outdated UI selectors in `workspace.live.spec.js` and `ingestion.live.spec.js` were updated to match modern terminology (`"Ready to use"`, `"Idea Studio"`, `"Your question"`, `#toggle-sources`, `"Originality"`/`"Ease of implementation"`/`"Potential impact"`), **but these live specs were not rerun** as part of final regression (only the 73-test non-live suite ran alongside targeted live browser verifications for Saved Ideas (`live_verify_13.mjs`, 0 AI calls) and Task 17B/17C conversation management against Ollama `qwen3:8b`).
 
 ## Frontend file inventory
 
 - `frontend/index.html`, `frontend/public/spark.svg`, `frontend/vite.config.js`
 - `frontend/src/main.js`, `frontend/src/api.js`, `frontend/src/render.js`, `frontend/src/sources.js`
-- `frontend/src/source-picker.js`, `frontend/src/vault.js`, `frontend/src/history.js`
+- `frontend/src/source-picker.js`, `frontend/src/vault.js`, `frontend/src/history.js`, `frontend/src/conversation-ui.js`
 - `frontend/src/feedback.js`, `frontend/src/refinement.js`, `frontend/src/saved-ideas.js`
 - `frontend/src/style.css`, `frontend/src/tokens.css`
 - `frontend/playwright.config.js`, `frontend/playwright.live.config.js`, `frontend/scripts/run-playwright.js`
 - `frontend/tests/fixtures.js`, `frontend/tests/check_contracts.py`
-- `frontend/tests/*.spec.js` (`workspace`, `proxy`, `source-selection`, `idea-feedback`, `idea-refinement`, `saved-ideas`, `workspace.live`, `ingestion.live`)
+- `frontend/tests/*.spec.js` (`workspace`, `conversation-management`, `proxy`, `source-selection`, `idea-feedback`, `idea-refinement`, `saved-ideas`, `workspace.live`, `ingestion.live`)

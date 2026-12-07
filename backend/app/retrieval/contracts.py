@@ -149,6 +149,7 @@ class AnswerResult(Contract):
     status: Literal["answered", "insufficient_evidence", "failed"]
     question: str
     answer: str
+    conversation_title: str | None = None
     interpretation: QueryInterpretation | None = None
     sources: list[CitedSource] = Field(default_factory=list)
     retrieved_context: list[RetrievedChunk] = Field(default_factory=list)
@@ -259,6 +260,7 @@ class IdeaRankingResult(Contract):
     status: Literal["ranked", "insufficient_evidence", "failed"]
     question: str
     message_id: str | None = None
+    conversation_title: str | None = None
     ranked_ideas: list[RankedIdea] = Field(default_factory=list)
     tradeoffs: list[TradeoffInsight] = Field(default_factory=list)
     weights: RankingWeights = Field(default_factory=RankingWeights)

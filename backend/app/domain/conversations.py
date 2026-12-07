@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import hashlib
 import json
 import re
-from datetime import timedelta
+from threading import Lock
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +17,7 @@ from app.core.types import ConversationMessageRole, ConversationMessageStatus, C
 from app.db.database import Database
 from app.db.models import Conversation, ConversationMessage, IdeaFeedback, IdeaRevision, SavedIdea, new_id
 from app.db.repositories import ConversationRepository
+from app.domain.conversation_naming import generate_fallback_title, generate_title_from_interpretation
 from app.domain.conversation_schemas import (
     ConversationContextMessage, ConversationCreate, ConversationDetail,
     ConversationMessageRecord, ConversationSummary, ConversationUpdate,
@@ -63,6 +65,8 @@ class RefinementContext:
 class ConversationService:
     def __init__(self, database: Database) -> None:
         self.database = database
+        self._title_lock = Lock()
+        self._pending_auto_titles: dict[str, tuple[str, datetime]] = {}
 
     def create(self, request: ConversationCreate) -> ConversationSummary:
         now = utc_now()
@@ -74,18 +78,31 @@ class ConversationService:
             ConversationRepository(session).add(conversation)
             return self._summary(conversation, 0)
 
-    def list(self, *, page: int, page_size: int, mode: ConversationMode | None = None):
+    def list(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        mode: ConversationMode | None = None,
+        search: str | None = None,
+    ):
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("Invalid conversation page.")
+        cleaned_search = search.strip() if isinstance(search, str) and search.strip() else None
         with self.database.transaction() as session:
             rows, total = ConversationRepository(session).list(
-                mode=mode, limit=page_size, offset=(page - 1) * page_size,
+                mode=mode, search=cleaned_search, limit=page_size, offset=(page - 1) * page_size,
             )
             return {
                 "items": [self._summary(conversation, count) for conversation, count in rows],
                 "page": page, "page_size": page_size, "total": total,
                 "has_next": page * page_size < total,
             }
+
+    def get_title(self, conversation_id: str) -> str | None:
+        with self.database.transaction() as session:
+            conversation = ConversationRepository(session).get(conversation_id)
+            return conversation.title if conversation is not None else None
 
     def get(self, conversation_id: str, *, page: int = 1, page_size: int = 100) -> ConversationDetail:
         if page < 1 or not 1 <= page_size <= 100:
@@ -122,8 +139,6 @@ class ConversationService:
 
     def update(self, conversation_id: str, request: ConversationUpdate) -> ConversationSummary:
         changes: dict[str, Any] = request.model_dump(mode="python", exclude_unset=True)
-        if changes:
-            changes["updated_at"] = utc_now()
         with self.database.transaction(write=True) as session:
             repository = ConversationRepository(session)
             conversation = self._require(repository, conversation_id)
@@ -132,6 +147,9 @@ class ConversationService:
                 if count:
                     raise ConflictError("A conversation's mode is fixed after its first message.")
             if changes:
+                # Advance updated_at monotonically so concurrent first-turn completion detects manual edits,
+                # even when the user picks the same string as the provisional fallback title.
+                changes["updated_at"] = max(utc_now(), conversation.updated_at + timedelta(microseconds=1))
                 repository.update(conversation, changes)
             _, count = repository.list_messages(conversation_id, limit=1, offset_from_newest=0)
             return self._summary(conversation, count)
@@ -377,7 +395,13 @@ class ConversationService:
     def delete(self, conversation_id: str) -> None:
         with self.database.transaction(write=True) as session:
             repository = ConversationRepository(session)
-            repository.delete(self._require(repository, conversation_id))
+            conversation = self._require(repository, conversation_id)
+            if repository.has_pending_messages(conversation_id):
+                raise ConflictError(
+                    "Cannot delete a conversation while a request or refinement is still running.",
+                    code="conversation_busy",
+                )
+            repository.delete(conversation)
 
     def begin_turn(
         self,
@@ -391,23 +415,33 @@ class ConversationService:
             raise ValueError("Conversation message must contain 1 to 6,000 characters.")
         history = self.context(conversation_id, current_message=original_content, source_ids=source_ids)
         message_id = new_id()
+        provisional_guard: tuple[str, datetime] | None = None
         with self.database.transaction(write=True) as session:
             repository = ConversationRepository(session)
             conversation = self._require(repository, conversation_id)
             if conversation.mode != mode:
                 raise ConflictError("Conversation mode does not match this request.")
             latest_messages, count = repository.list_messages(conversation_id, limit=1, offset_from_newest=0)
-            now = utc_now()
+            now = max(utc_now(), conversation.updated_at + timedelta(microseconds=1))
             if latest_messages and latest_messages[0].created_at >= now:
                 now = latest_messages[0].created_at + timedelta(microseconds=1)
-            if count == 0 and conversation.title == "New conversation":
-                conversation.title = self._title(original_content)
+            if (
+                count == 0
+                and conversation.title == "New conversation"
+                and conversation.updated_at <= conversation.created_at
+            ):
+                provisional = generate_fallback_title(original_content, mode)
+                conversation.title = provisional
+                provisional_guard = (provisional, now)
             conversation.updated_at = now
             repository.add_message(ConversationMessage(
                 id=message_id, conversation_id=conversation_id, role=ConversationMessageRole.USER,
                 content=original_content, created_at=now,
                 completion_status=ConversationMessageStatus.PENDING,
             ))
+        if provisional_guard is not None:
+            with self._title_lock:
+                self._pending_auto_titles[message_id] = provisional_guard
         return message_id, history
 
     def finish_turn(
@@ -417,6 +451,8 @@ class ConversationService:
         *,
         assistant_message_id: str | None = None,
     ) -> bool:
+        with self._title_lock:
+            title_guard = self._pending_auto_titles.pop(user_message_id, None)
         data = result.model_dump(mode="json")
         serialized = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
         if len(serialized.encode("utf-8")) > MAX_STORED_RESULT_BYTES:
@@ -436,7 +472,13 @@ class ConversationService:
                 return False
             user_message.completion_status = status
             conversation = self._require(repository, user_message.conversation_id)
-            assistant_time = max(utc_now(), user_message.created_at + timedelta(microseconds=1))
+            assistant_time = max(utc_now(), user_message.created_at + timedelta(microseconds=1), conversation.updated_at + timedelta(microseconds=1))
+            if title_guard is not None:
+                expected_title, expected_updated_at = title_guard
+                if conversation.title == expected_title and conversation.updated_at == expected_updated_at:
+                    conversation.title = generate_title_from_interpretation(
+                        user_message.content, result.interpretation, conversation.mode,
+                    )
             conversation.updated_at = assistant_time
             repository.add_message(ConversationMessage(
                 id=assistant_message_id or new_id(), conversation_id=user_message.conversation_id,
@@ -447,6 +489,8 @@ class ConversationService:
         return True
 
     def mark_incomplete(self, user_message_id: str) -> None:
+        with self._title_lock:
+            self._pending_auto_titles.pop(user_message_id, None)
         with self.database.transaction(write=True) as session:
             repository = ConversationRepository(session)
             message = repository.get_message(user_message_id)
@@ -460,6 +504,8 @@ class ConversationService:
             pending = repository.pending_messages()
             for message in pending:
                 message.completion_status = ConversationMessageStatus.INCOMPLETE
+                with self._title_lock:
+                    self._pending_auto_titles.pop(message.id, None)
             return len(pending)
 
     def cancel_pending(self, conversation_id: str) -> bool:
@@ -474,7 +520,9 @@ class ConversationService:
             if latest is None:
                 return False
             latest.completion_status = ConversationMessageStatus.CANCELLED
-            conversation.updated_at = utc_now()
+            conversation.updated_at = max(utc_now(), conversation.updated_at + timedelta(microseconds=1))
+            with self._title_lock:
+                self._pending_auto_titles.pop(latest.id, None)
             return True
 
     def context(
@@ -812,8 +860,7 @@ class ConversationService:
 
     @staticmethod
     def _title(content: str) -> str:
-        line = " ".join(content.strip().split())
-        return line[:197].rstrip() + ("…" if len(line) > 197 else "")
+        return generate_fallback_title(content, ConversationMode.CHAT)
 
     @staticmethod
     def _assistant_content(result: AnswerResult | IdeaRankingResult) -> str:

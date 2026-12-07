@@ -216,8 +216,20 @@ class ConversationRepository:
     def get(self, conversation_id: str) -> Conversation | None:
         return self.session.get(Conversation, conversation_id)
 
-    def list(self, *, mode: Any = None, limit: int, offset: int) -> tuple[list[tuple[Conversation, int]], int]:
-        filters = [Conversation.mode == mode] if mode is not None else []
+    def list(
+        self,
+        *,
+        mode: Any = None,
+        search: str | None = None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[tuple[Conversation, int]], int]:
+        filters = []
+        if mode is not None:
+            filters.append(Conversation.mode == mode)
+        if search:
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            filters.append(Conversation.title.ilike(f"%{escaped}%", escape="\\"))
         count = select(func.count(ConversationMessage.id)).where(
             ConversationMessage.conversation_id == Conversation.id,
         ).correlate(Conversation).scalar_subquery()
@@ -227,6 +239,13 @@ class ConversationRepository:
         ).tuples())
         total = self.session.scalar(select(func.count(Conversation.id)).where(*filters)) or 0
         return rows, total
+
+    def has_pending_messages(self, conversation_id: str) -> bool:
+        pending_id = self.session.scalar(select(ConversationMessage.id).where(
+            ConversationMessage.conversation_id == conversation_id,
+            ConversationMessage.completion_status == "pending",
+        ).limit(1))
+        return pending_id is not None
 
     def update(self, conversation: Conversation, changes: Mapping[str, Any]) -> Conversation:
         for name, value in changes.items():

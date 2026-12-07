@@ -16,7 +16,7 @@ See also the standalone [STEALLER Workspace Diagram (SVG)](architecture-diagram.
 ```mermaid
 flowchart TD
     User["User Browser<br/>http://127.0.0.1:5173"] -->|Same-origin /api/v1/*| Vite["Vite Dev/Preview Server<br/>Local-Origin + Allowlist Proxy"]
-    Vite -->|http://127.0.0.1:8000| API["FastAPI App (app.api.main)<br/>Thin Routes + Nonblocking Operation Lock"]
+    Vite -->|http://127.0.0.1:8000| API["FastAPI App (app.api.main)<br/>Thin Routes + Scoped Operation Lock"]
 
     API --> Runtime["IntelligenceRuntime (retrieval/runtime.py)"]
 
@@ -50,19 +50,20 @@ flowchart TD
 ### Frontend (`frontend/src/`)
 
 - Modular vanilla JavaScript + CSS built cleanly with Vite (no external UI framework or CDN dependencies):
-  - `main.js`: Top-level view routing (`workspace`, `vault`, `saved-ideas`), mode switching (`chat`, `ideas`), request lifecycle, elapsed timer updates, and conversation resumption.
-  - `api.js`: Strictly validated HTTP client wrapping `/api/v1/*`, timeouts, abort handling, and safe error translation.
+  - `main.js`: Top-level view routing (`workspace`, `vault`, `saved-ideas`), mode switching (`chat`, `ideas`), request lifecycle with active-view isolation across conversation switches, elapsed timer updates, sidebar `Show older` pagination, inline rename sync, and conversation resumption.
+  - `conversation-ui.js`: Shared three-dot (`⋮`) action menus, accessible inline rename inputs (`Enter` save / `Escape` cancel), and in-app delete confirmation dialogs.
+  - `api.js`: Strictly validated HTTP client wrapping `/api/v1/*`, timeouts, abort handling, and safe error translation (including `409 conversation_busy` and searchable conversation listing).
   - `render.js`: Safe escaped Markdown subset (`paragraphs`, `headings`, `lists`, `bold`, `inline/fenced code`, individually clickable `[E#]` citation buttons), exact preserved source blockquotes, and `Idea Studio` card rendering.
   - `source-picker.js`: Collapsible composer source picker (`Use entire library` default, searchable checkboxes, removable source chips, empty-selection guard, and drag-and-drop / My Library **Use in Idea Studio** wiring).
   - `feedback.js`: Inline 1–5 star selector, 6 bounded feedback tags, 2,000-character comment editor, save/clear state.
   - `refinement.js`: **Improve idea** composer, instruction input, source-scope selection, revision tabs (`v1`, `v2`, ...), side-by-side Original vs Revision comparison, and bookmark toggle integration.
   - `saved-ideas.js`: **Saved Ideas** view (`data-view="saved-ideas"`), search, sort (`saved_at`, `score`, `rating`), orphaned indicator (`Original chat deleted`), jump-back navigation, and bookmark removal.
-  - `vault.js` & `history.js`: **My Library** table/inspector and **Conversation History** drawer.
+  - `vault.js` & `history.js`: **My Library** table/inspector and searchable, paginated **Conversation History** drawer with `Active` indicator, three-dot action menus, and cross-view rename/delete sync.
 - **Security boundary (`frontend/vite.config.js`):** Rejects non-local `Host` or foreign `Origin` headers (`403`) and rejects any `/api/*` request outside `API_ROUTE_RULES` (`404`), preventing open SSRF or accidental proxying to Ollama/local files.
 
 ### Backend (`backend/app/`)
 
-`IntelligenceRuntime` composes long-lived singletons during FastAPI `lifespan` startup (`app/api/main.py`), recovers interrupted `pending` conversation messages left behind by prior crashes, and protects heavy retrieval/index/database operations with an in-process nonblocking operation lock (`_operation_lock`). Route handlers use synchronous `def` functions so FastAPI executes blocking SQLite/FAISS/Ollama work cleanly in its worker pool without stalling the event loop.
+`IntelligenceRuntime` composes long-lived singletons during FastAPI `lifespan` startup (`app/api/main.py`) and recovers interrupted `pending` conversation messages left behind by prior crashes. Heavy retrieval, index, Vault, feedback, refinement, bookmark, and generation mutations acquire an in-process nonblocking operation lock (`_operation_lock`, failing fast with `runtime_busy`). Independent read-only SQLite queries (`list_conversations`, `get_conversation`, `list_saved_ideas`) and short conversation metadata operations (`create_conversation`, `update_conversation`, `delete_conversation`) bypass `_operation_lock` using isolated sessions so users can browse, search, switch, and rename conversations while Ollama runs. An `_activity_lock` + `_active_conversations` tracker alongside pending-message checks ensures deleting a currently active or `pending` conversation fails cleanly with `ConflictError(code="conversation_busy")`. Automatic 3–7 word conversation naming (`domain/conversation_naming.py`) reuses existing `QueryInterpretation` output plus deterministic fallbacks on turn 1 only and checks `(expected_title, expected_updated_at)` guards so concurrent manual `PATCH` renames are never overwritten. Route handlers use synchronous `def` functions so FastAPI executes blocking SQLite/FAISS/Ollama work cleanly in its worker pool without stalling the event loop.
 
 ## Hybrid retrieval & source-scoped filtering
 

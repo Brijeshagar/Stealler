@@ -2,7 +2,7 @@
 
 **Status date:** 7 December 2026
 
-**Milestone:** Feature-complete local single-user workspace (Schema v5, Hybrid Retrieval, Conversations, Feedback, Idea Refinement, Saved Ideas, Windows Launcher, Final Regression Passing)
+**Milestone:** Feature-complete local single-user workspace (Schema v5, Hybrid Retrieval, Conversations & Auto-Naming, Feedback, Idea Refinement, Saved Ideas, Windows Launcher, Full Regression Passing)
 
 ---
 
@@ -19,7 +19,7 @@ STEALLER is a working local-first personal knowledge and idea-engineering worksp
 - **Ingestion & Deduplicated Storage:** SSRF-hardened webpage (`Trafilatura`) and YouTube caption (`youtube-transcript-api` + optional oEmbed) ingestion; NFC/LF normalization; SHA-256 deduplication; verified `zlib` compression in `document_contents`; immutable document versioning in `documents`.
 - **Hybrid & Source-Scoped Retrieval:** Dense `FAISS` search (`sentence-transformers/all-MiniLM-L6-v2`) combined with contentless SQLite `FTS5` BM25 search via deterministic Reciprocal Rank Fusion (`HybridRetriever`). Supports `source_ids` semantics (`None` = entire library, `[]` = zero results without fallback, `[...]` = pre-filtered before `top_k` / RRF).
 - **Grounded Chat & Idea Studio:** Citation-verified answering (`[E#]` substring check), 1–5 scoring (`Originality`, `Ease of implementation`, `Potential impact`), deterministic weighted ranking preserving ties, and score-supported trade-offs.
-- **Persistence, Feedback, Refinement & Bookmarks:** SQLite schema v5 supporting multi-turn follow-up resolution (`conversations`, `conversation_messages`), crash recovery of incomplete `pending` messages, cooperative cancellation (`POST .../cancel`), independent user feedback (`idea_feedback`), iterative refinement history (`idea_revisions`), and orphan-surviving bookmarks (`saved_ideas`).
+- **Persistence, Conversation Management, Feedback, Refinement & Bookmarks:** SQLite schema v5 supporting multi-turn follow-up resolution (`conversations`, `conversation_messages`), crash recovery of incomplete `pending` messages, cooperative cancellation (`POST .../cancel`), 3–7 word automatic naming reusing `QueryInterpretation` + deterministic fallback with manual-rename protection, searchable paginated History, sidebar `Show older` pagination & active highlight, three-dot inline renaming & confirmed deletion, active-conversation deletion protection (`409 conversation_busy`), independent user feedback (`idea_feedback`), iterative refinement history (`idea_revisions`), and orphan-surviving bookmarks (`saved_ideas`).
 - **Modern Responsive Workspace:** Dedicated **Chat**, **Idea Studio**, **Saved Ideas**, and **My Library** views, collapsible source picker + drag-and-drop, clickable inline citations, responsive mobile layout, and strict Vite origin/route allowlist proxy.
 - **One-Command Windows Launcher:** [Start STEALLER.cmd](../Start%20STEALLER.cmd), [start-stealler.ps1](../start-stealler.ps1), and [stop-stealler.ps1](../stop-stealler.ps1).
 
@@ -56,21 +56,21 @@ STEALLER is a working local-first personal knowledge and idea-engineering worksp
 
 | Check | Command | Result |
 | --- | --- | --- |
-| **Backend regression suite** | `.\.venv\Scripts\python.exe -m pytest --basetemp="E:\Stealler\.pytest-tmp" -ra` | **530 passed, 0 failed, 0 skipped** (353.33s) |
+| **Backend regression suite** | `.\.venv\Scripts\python.exe -m pytest backend/tests --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** (273.67s) |
 | **Frontend contract check** | `.\.venv\Scripts\python.exe frontend\tests\check_contracts.py` | **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`) |
-| **Non-live frontend suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **70 passed, 0 failed, 0 skipped** (3.1m, mocked `/api/v1/**`) |
-| **Frontend production build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** in `965ms` (`14 modules`) |
+| **Non-live frontend suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **73 passed, 0 failed, 0 skipped** (2.0m, mocked `/api/v1/**`) |
+| **Frontend production build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** in `434ms` (`15 modules`) |
 | **SQLite integrity & schema** | `PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA user_version;` | `[('ok',)]`, `[]` (no violations), version **`5`** |
 | **Semantic index consistency** | Vector/manifest audit vs `documents (is_active=1)` | `734` vectors (`384`-d) matching `734` manifest chunks, `0` missing, `0` stale |
-| **Launcher live startup** | `cmd.exe /c '"E:\Stealler\Start STEALLER.cmd" -NoBrowser'` | Backend `127.0.0.1:8000` + Frontend `127.0.0.1:5173` accessible; `/api/v1/sources`, `/conversations`, `/saved-ideas` returning `200` |
+| **Launcher live startup** | `cmd.exe /c '"E:\Stealler\Start STEALLER.cmd" -NoBrowser'` | Backend `127.0.0.1:8000` + Frontend `127.0.0.1:5173` accessible; `/api/v1/sources`, `/conversations`, `/saved-ideas` returning `200`; live conversation auto-naming, rename, search, and safe deletion verified with Ollama (`qwen3:8b`) |
 
-> **Note on live specs:** Updated selectors in `frontend/tests/workspace.live.spec.js` and `frontend/tests/ingestion.live.spec.js` were aligned with modern UI copy, but the live `playwright.live.config.js` suite was **not** rerun during final Task 14B stabilization (only mocked non-live Playwright + targeted live Saved Ideas verification were run).
+> **Note on live specs:** Updated selectors in `frontend/tests/workspace.live.spec.js` and `frontend/tests/ingestion.live.spec.js` were aligned with modern UI copy, while full public-web `playwright.live.config.js` specs remain an optional manual step (targeted live Saved Ideas and Conversation Management / Ollama browser verifications passed cleanly alongside the 73-test mocked suite).
 
 ---
 
 ## 5. Key Architectural Decisions for Maintainers
 
-1. **In-process operation lock (`_operation_lock`):** `IntelligenceRuntime` serializes heavy index/retrieval/generation operations cleanly and fails fast with HTTP `503` (`runtime_busy`) rather than queuing concurrent FAISS/SQLite mutations. Only short non-mutating conversation cancellation (`/cancel`) bypasses `_operation_lock`.
+1. **Scoped operation & conversation activity locks (`_operation_lock`, `_activity_lock`):** `IntelligenceRuntime` serializes heavy index/retrieval/generation/refinement/Vault/bookmark mutations under `_operation_lock`, failing fast with HTTP `503` (`runtime_busy`) rather than queuing conflicting work. Independent read-only SQLite queries (`list_conversations`, `get_conversation`, `list_saved_ideas`), safe conversation metadata operations (`create_conversation`, `update_conversation`, `delete_conversation`), and `/cancel` bypass `_operation_lock` using isolated sessions so conversation browsing, searching, switching, and renaming stay responsive while Ollama runs. Active generation/refinement tracking (`_activity_lock` + `_active_conversations`) and pending-message checks ensure deleting an actively running conversation returns HTTP `409` (`conversation_busy`).
 2. **Pre-ranking `source_ids` filtering:** Never apply `source_ids` post-`top_k`. Semantic search filters `allowed_indices` before FAISS search; FTS5 joins `chunk_sources(rowid, source_id)` before `ORDER BY ... LIMIT`. Empty explicit selection (`[]`) fails closed immediately.
 3. **PowerShell 5.1 launcher subtleties (`start-stealler.ps1` / `stop-stealler.ps1`):**
    - `CreationTicks` is stored as a numeric digit **string** so Windows PowerShell 5.1 `ConvertFrom-Json` neither converts ISO timestamps into `[DateTime]` nor loses precision above 53 bits via float parsing.

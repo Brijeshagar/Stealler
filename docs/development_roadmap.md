@@ -1,6 +1,6 @@
 # Development Roadmap
 
-This roadmap tracks implemented milestones, current limitations, and deferred future enhancements for STEALLER. Claims regarding completed features reflect verified codebase state and the current regression baseline (**530 backend pytest tests passed**, **70 non-live frontend Playwright tests passed**, **SQLite schema version 5**).
+This roadmap tracks implemented milestones, current limitations, and deferred future enhancements for STEALLER. Claims regarding completed features reflect verified codebase state and the current regression baseline (**534 backend pytest tests passed**, **73 non-live frontend Playwright tests passed**, **SQLite schema version 5**).
 
 ## Completed phases & milestones
 
@@ -39,8 +39,13 @@ Added `source_ids` support across semantic FAISS pre-filtering (`allowed_indices
 - Implemented single-idea AI refinement (`POST .../refine`) supporting repeated revisions, parent/root tracking, feedback snapshots, explicit/inherited `source_ids` scoping, citation validation, evaluation, and side-by-side comparison tabs.
 - Implemented the **Saved Ideas** collection (`POST`/`GET`/`DELETE /api/v1/saved-ideas`), bookmark toggles on original and refined idea cards, search/sort/pagination, jump-back navigation to originating revisions, and orphaned snapshot display when parent conversations are deleted.
 
-### Windows One-Command Startup & Final Regression Stabilization (complete)
-Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with Ollama readiness checks, non-`C:` logging, port-conflict detection, and PID/creation-tick ownership tracking. Completed final regression testing (**530 backend passed**, **70 non-live frontend passed**, schema v5 integrity/FK/index verified).
+### Windows One-Command Startup & Stabilization (complete)
+Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with Ollama readiness checks, non-`C:` logging, port-conflict detection, and PID/creation-tick ownership tracking. Completed stabilization regression testing and schema v5 integrity/FK/index verification.
+
+### Conversation Management & Automatic Naming (complete)
+- Added `domain/conversation_naming.py` to generate concise 3–7 word titles for Chat and Idea Studio from existing `QueryInterpretation` output + deterministic fallback (no extra LLM call), guarded against overwriting manual `PATCH` renames and never re-running on follow-up turns.
+- Added sidebar **Show older** pagination, pinned active indicator, searchable/paginated Conversation History (`GET /api/v1/conversations?search=...`), shared three-dot (`⋮`) menus across sidebar/History/header, inline renaming (`Enter`/`Escape`) synced across views, surfaced API error messages, and accessible in-app deletion confirmation dialogs.
+- Scoped `IntelligenceRuntime._operation_lock` to heavy generation/refinement/index/Vault/bookmark writes so read-only conversation/saved-idea queries and metadata updates remain responsive concurrently, added `_activity_lock` active-conversation deletion protection (`409 conversation_busy`), isolated switched frontend views during background generation, and verified **534 backend passed** and **73 non-live Playwright passed** alongside live Ollama browser tests.
 
 ---
 
@@ -49,7 +54,7 @@ Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with O
 - **Single-user loopback deployment only:** No authentication, authorization roles, HTTPS termination, or multi-user data separation. Not hardened or intended for public hosting.
 - **Supported source formats:** UI and HTTP ingestion support HTTP(S) webpages and YouTube transcripts (`watch`, `youtu.be`, `Shorts` with available captions). Direct PDF uploads, DOCX/Markdown file ingestion UI, and local folder indexing are not yet implemented.
 - **Synchronous local inference:** Blocking Ollama HTTP generation holds the runtime lock and cannot be preempted mid-generation; cancellation stops browser waiting and prevents storing late assistant results.
-- **No external corpus search/live verification in CI:** The automated regression baseline uses deterministic mocks/fakes (`530` backend, `70` non-live frontend). Updated live Playwright specs (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology but have not yet been rerun against live Ollama/network.
+- **No external corpus search/live verification in CI:** The automated regression baseline uses deterministic mocks/fakes (`534` backend, `73` non-live frontend). Updated live Playwright specs (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology, while full public-web E2E specs are left as an optional manual run (targeted live browser verification against Ollama `qwen3:8b` passed).
 - **Heuristic extraction & LLM judgment bounds:** Webpage extraction is heuristic, YouTube retrieval requires captions without upstream restrictions, and AI scores/claims remain unverified decision support.
 
 ---

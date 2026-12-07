@@ -326,6 +326,10 @@ def test_conversation_crud_api_persists_messages_and_paginates(database, api_cli
         ))
         listed = client.get("/api/v1/conversations?page=1&page_size=10&mode=chat")
         assert listed.status_code == 200 and listed.json()["items"][0]["message_count"] == 2
+        searched = client.get("/api/v1/conversations?page=1&page_size=10&search=Source")
+        assert searched.status_code == 200 and searched.json()["total"] == 1
+        none_found = client.get("/api/v1/conversations?page=1&page_size=10&search=NoMatchTerm")
+        assert none_found.status_code == 200 and none_found.json()["total"] == 0
         details = client.get(f"/api/v1/conversations/{conversation_id}")
         assert details.status_code == 200
         assert [message["role"] for message in details.json()["messages"]] == ["user", "assistant"]
@@ -334,6 +338,19 @@ def test_conversation_crud_api_persists_messages_and_paginates(database, api_cli
         assert renamed.status_code == 200 and renamed.json()["title"] == "Source notes"
         assert client.delete(f"/api/v1/conversations/{conversation_id}").status_code == 204
         assert client.get("/api/v1/conversations").json()["total"] == 0
+
+
+def test_delete_active_conversation_returns_409_conversation_busy(database, api_client):
+    service = ConversationService(database)
+    runtime = RuntimeStub()
+    runtime.create_conversation = service.create
+    runtime.delete_conversation = service.delete
+    conv = service.create(ConversationCreate(mode=ConversationMode.CHAT, title="Active chat"))
+    service.begin_turn(conv.id, mode=ConversationMode.CHAT, original_content="Working prompt")
+    with api_client(create_app(app_settings(), runtime_factory=lambda _: runtime)) as client:
+        resp = client.delete(f"/api/v1/conversations/{conv.id}")
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "conversation_busy"
 
 
 def test_chat_and_ideas_routes_accept_conversation_metadata(api_client):

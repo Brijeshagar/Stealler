@@ -181,3 +181,62 @@ def test_runtime_persists_source_ids_and_prevents_excluded_history_reuse(databas
     ideas_detail = runtime.get_conversation(ideas_conv.id)
     assert ideas_detail.messages[1].result["source_ids"] == scoped_ideas_ids
     runtime.close()
+
+
+def test_runtime_allows_browsing_and_renaming_during_generation_and_blocks_active_delete(database, service, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import pytest
+    from app.core.errors import ConflictError
+    from app.domain.conversation_schemas import ConversationUpdate
+
+    add_document(service, "Python programming relies on clear modular functions.")
+    retriever = SemanticRetriever(service, FakeEmbedding(), cache_path=tmp_path / "concurrency.npz")
+    retriever.prepare()
+
+    entered, release = Event(), Event()
+
+    def slow_answer(request):
+        entered.set()
+        assert release.wait(5)
+        return answer_from_evidence(request)
+
+    llm = FakeLLM(INTERPRETATION, slow_answer)
+    runtime = IntelligenceRuntime(
+        database, retriever, retriever.prepare(), llm, AnswerService(retriever, llm), None, None, None,
+    )
+    active = runtime.create_conversation(ConversationCreate(mode=ConversationMode.CHAT))
+    older = runtime.create_conversation(ConversationCreate(mode=ConversationMode.CHAT, title="Older Archive Chat"))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            lambda: runtime.ask(
+                RetrievalQuery(text="How does Python modularize code?", min_score=-1),
+                conversation_id=active.id,
+                original_message="How does Python modularize code?",
+            )
+        )
+        try:
+            assert entered.wait(5)
+            # Independent read-only queries and safe metadata renames succeed while generation runs.
+            listed = runtime.list_conversations(page=1, page_size=20, search="Older")
+            assert [item.id for item in listed["items"]] == [older.id]
+            fetched = runtime.get_conversation(older.id)
+            assert fetched.title == "Older Archive Chat"
+
+            renamed = runtime.update_conversation(active.id, ConversationUpdate(title="User Manual Title"))
+            assert renamed.title == "User Manual Title"
+
+            # Deleting the active generating conversation is blocked cleanly.
+            with pytest.raises(ConflictError) as exc:
+                runtime.delete_conversation(active.id)
+            assert exc.value.code == "conversation_busy"
+        finally:
+            release.set()
+        result = future.result(timeout=5)
+
+    assert result.success
+    # Manual rename performed during generation is preserved on completion.
+    assert result.conversation_title == "User Manual Title"
+    assert runtime.get_conversation(active.id).title == "User Manual Title"
+    runtime.close()

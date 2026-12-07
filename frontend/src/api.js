@@ -17,6 +17,7 @@ const idea = (v) => object(v) && number(v.rank) && number(v.aggregate_score) && 
 
 export function isResult(v, mode) {
   if (!object(v) || typeof v.success !== 'boolean' || !string(v.question) ||
+      !optionalString(v.conversation_title) ||
       !list(v.sources, (source) => provenance(source) && quote(source)) ||
       !list(v.retrieved_context, (chunk) => provenance(chunk) && string(chunk.text) && number(chunk.score)) ||
       (v.source_ids != null && !list(v.source_ids, string)) ||
@@ -248,7 +249,12 @@ async function conversationRequest(path, { method = 'GET', body } = {}) {
   catch { throw new ApiError('The conversation API returned an unreadable response.'); }
   if (!response.ok) {
     if (response.status === 404) throw new ApiError('This conversation is no longer available. Refresh the history.');
-    if (response.status === 409) throw new ApiError('The selected conversation mode changed. Refresh the history and retry.');
+    if (response.status === 409) {
+      if (result?.code === 'conversation_busy') {
+        throw new ApiError('Cannot delete a conversation while a request or refinement is still running.');
+      }
+      throw new ApiError('The selected conversation mode changed. Refresh the history and retry.');
+    }
     if (result?.code === 'runtime_busy') throw new ApiError(failureMessage('runtime_busy'));
     throw new ApiError('The conversation request could not be completed. Refresh the history and try again.');
   }
@@ -295,9 +301,10 @@ export async function createConversation(mode = 'chat', title = null) {
   return result;
 }
 
-export async function listConversations({ page = 1, pageSize = 20, mode = '' } = {}) {
+export async function listConversations({ page = 1, pageSize = 20, mode = '', search = '' } = {}) {
   const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
   if (mode) query.set('mode', mode);
+  if (search?.trim()) query.set('search', search.trim());
   const result = await conversationRequest(`/api/v1/conversations?${query}`);
   if (!isPage(result, conversationSummary)) throw new ApiError('The API returned an unexpected conversation-list format.');
   return result;

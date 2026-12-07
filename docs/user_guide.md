@@ -104,5 +104,7 @@ Keep your strongest original ideas and refined versions in one dedicated place:
 
 ## 9. Managing Conversation History
 
-- Click any item under **Recent chats** in the sidebar or click **All history** to browse, rename, resume, or delete past **Chat** and **Idea Studio** sessions.
+- **Automatic titles:** New **Chat** and **Idea Studio** sessions start as `New conversation` and receive a short descriptive 3–7 word title after the first turn completes. Any title you set manually is preserved automatically.
+- **Browsing & searching history:** Click any item under **Recent chats** in the sidebar (use **Show older** to load older sessions) or click **All history** to search conversations by title and page through results. The open conversation is highlighted in the sidebar and marked **Active** in **All history**.
+- **Renaming & deleting safely:** Use the three-dot (`⋮`) menu next to any chat in the sidebar, inside **All history**, or in the top header to **Rename** inline (`Enter` to save, `Escape` to cancel) or **Delete** with confirmation. While a response or idea refinement is actively running, you can still browse, search, switch, or rename other conversations; deleting the actively running conversation is disabled until it finishes or you click **Stop waiting**.
 - Deleting a conversation removes its messages and feedback, but **never deletes** sources in **My Library** or your **Saved Ideas** snapshots.

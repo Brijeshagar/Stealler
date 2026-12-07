@@ -259,12 +259,18 @@ test('Conversation History creates separate Ideas sessions, renames, and safely 
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Conversation History' }).click();
-  page.once('dialog', (dialog) => dialog.accept('New title'));
-  await page.getByRole('button', { name: 'Rename Old title' }).click();
-  await expect(page.getByRole('button', { name: 'Rename New title' })).toBeVisible();
+  await page.locator('.history-drawer [data-history-menu="conversation-1"]').click();
+  await page.locator('.history-drawer [data-history-action="rename"][data-id="conversation-1"]').click();
+  const renameInput = page.locator('.history-drawer .inline-rename-input');
+  await renameInput.fill('New title');
+  await renameInput.press('Enter');
+  await expect(page.locator('.history-drawer .history-open strong')).toHaveText('New title');
   expect(patchBody).toEqual({ title: 'New title' });
-  page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: 'Delete New title' }).click();
+
+  await page.locator('.history-drawer [data-history-menu="conversation-1"]').click();
+  await page.locator('.history-drawer [data-history-action="delete"][data-id="conversation-1"]').click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await page.locator('[data-confirm-action="confirm"]').click();
   await expect(page.getByRole('heading', { name: 'No saved conversations yet' })).toBeVisible();
   expect(deleted).toBe(true);
 });

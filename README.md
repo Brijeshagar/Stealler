@@ -12,7 +12,7 @@ STEALLER is a local-first personal knowledge and idea-development workspace. It 
 - **Idea Studio (Generate, Evaluate, Rank):** Separates idea generation, 1–5 scoring (`Originality`, `Ease of implementation`, `Potential impact`), deterministic weighted ranking, and score-supported trade-offs; never invents hidden reasoning or confidence estimates.
 - **Human Feedback & Iterative Idea Refinement:** Persistent 1–5 star ratings, bounded quick tags, and comments separate from AI scores; individual idea refinement (`Improve idea`) preserving parent/root revision lineage, feedback snapshots, citation validation, and side-by-side comparison.
 - **Saved Ideas Collection:** Dedicated **Saved Ideas** view supporting bookmarks for both original and refined ideas, search, sorting (`saved_at`, `score`, `rating`), jumping back to the originating conversation/revision, and snapshot preservation (`Original chat deleted`) when parent conversations are deleted.
-- **My Library (Knowledge Vault) & Conversation History:** Browsable/filterable source table, version history, bounded text preview, indexed chunk inspection, drag-and-drop / click-based source picker, and persistent SQLite conversation history (schema v5).
+- **My Library (Knowledge Vault) & Conversation Management:** Browsable/filterable source table, version history, bounded text preview, indexed chunk inspection, drag-and-drop / click-based source picker, persistent SQLite conversation history (schema v5), concise automatic 3–7 word conversation naming (reusing query understanding + deterministic fallback without overwriting manual renames), inline renaming & confirmed deletion via three-dot menus, sidebar **Show older** pagination, searchable History, and non-blocking conversation browsing during active AI generation.
 - **One-Command Windows Startup:** `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` manage Ollama checks, backend/frontend readiness, port conflict detection, and owned-process shutdown with logs outside `C:`.
 
 ## Technology stack
@@ -118,9 +118,9 @@ Open **http://127.0.0.1:5173/** after `http://127.0.0.1:8000/api/v1/health` retu
 
 | Check | Exact command | Verified baseline |
 | --- | --- | --- |
-| **Backend pytest suite** | `.\.venv\Scripts\python.exe -m pytest --basetemp="E:\Stealler\.pytest-tmp" -ra` | **530 passed, 0 failed, 0 skipped** |
+| **Backend pytest suite** | `.\.venv\Scripts\python.exe -m pytest --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** |
 | **Contract fixture sync** | `.\.venv\Scripts\python.exe frontend\tests\check_contracts.py` | **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`) |
-| **Non-live Playwright suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **70 passed, 0 failed, 0 skipped** (mocked API routes) |
+| **Non-live Playwright suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **73 passed, 0 failed, 0 skipped** (mocked API routes) |
 | **Production frontend build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** (`dist/` built cleanly) |
 | **Live Playwright suite** *(optional, not in final regression)* | `Set-Location frontend; node .\scripts\run-playwright.js --config playwright.live.config.js` | Selectors updated; requires running backend/Ollama + live web fetch and was **not rerun** as part of final regression |
 
@@ -139,17 +139,17 @@ E:\Stealler/
       api/                   Loopback-only FastAPI factory, settings, and HTTP routes
       core/                  Enums, error classes, URL/text normalization, hashing, zlib compression
       db/                    SQLAlchemy schema v5 models, migrations (v1->v5), repositories, transactions, CLI
-      domain/                Pydantic contracts, SourceService, ConversationService, feedback/revisions/bookmarks
+      domain/                Pydantic contracts, SourceService, ConversationService, conversation naming, feedback/revisions/bookmarks
       ingestion/             SSRF-hardened HTTP transport, Trafilatura webpage adapter, YouTube caption adapter
       llm/                   Ollama provider, prompt builders, answer/idea/refinement selection parsers
-      retrieval/             Chunking, FAISS semantic index, SQLite FTS5 keyword index, RRF hybrid fusion, evaluation, ranking, refinement, runtime lock
+      retrieval/             Chunking, FAISS semantic index, SQLite FTS5 keyword index, RRF hybrid fusion, evaluation, ranking, refinement, scoped runtime lock
       vault/                 Paginated source inspection, bounded preview, chunk listing, update/delete orchestration
     scripts/                 Live smoke and conversation verification utilities
-    tests/                   530 unit, contract, migration, API, retrieval, and lifecycle tests
+    tests/                   534 unit, contract, migration, API, retrieval, and lifecycle tests
   frontend/
     index.html               Single-page shell
     vite.config.js           Local-origin boundary middleware and allowlisted /api/v1 proxy
-    playwright.config.js     Non-live mocked Playwright config (70 specs)
+    playwright.config.js     Non-live mocked Playwright config (73 specs)
     playwright.live.config.js Live browser config (not included in non-live regression)
     scripts/run-playwright.js Playwright runner
     src/                     Modular vanilla JS UI (Chat, Idea Studio, My Library, Saved Ideas, Source Picker, Feedback, Refinement, History)
@@ -185,7 +185,7 @@ E:\Stealler/
 ## Known limitations
 
 - **Single-user loopback only:** No user accounts, login, TLS server termination, or multi-tenant isolation; not ready for public hosting.
-- **Synchronous local LLM operations:** Long Ollama requests execute under an in-process lock (`runtime_busy` HTTP `503` on concurrent heavy operations); browser/API cancellation prevents saving a late response but cannot preempt an already running Ollama HTTP call mid-generation.
+- **Synchronous local LLM operations:** Heavy Ollama generation, refinement, retrieval, and index/Vault mutations execute under an in-process lock (`runtime_busy` HTTP `503` on concurrent heavy work), while isolated conversation/saved-idea reads and safe conversation renames remain responsive concurrently (deleting an actively generating conversation is blocked with HTTP `409` `conversation_busy`). Browser/API cancellation prevents saving a late response but cannot preempt an already running Ollama HTTP call mid-generation.
 - **Supported sources:** Only HTTP(S) webpages and YouTube transcripts (`watch`, `youtu.be`, `Shorts` with available captions) have ingestion adapters in the workspace. Local PDF parsing and approved local folder indexing remain deferred.
 - **No quality/factuality guarantees:** Retrieved quotes are verified verbatim against stored documents, while LLM claims, evaluation scores, and refined versions remain speculative decision support that users must review.
 - **Live browser specs:** Updated live Playwright files (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology but were not rerun against live Ollama/network during final regression.

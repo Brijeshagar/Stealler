@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from app.core.errors import ConflictError
 from app.db.database import Database
 from app.db.models import new_id
 from app.domain.sources import SourceService
@@ -77,6 +78,8 @@ class IntelligenceRuntime:
     youtube_ingestion: YouTubeIngestionService | None = None
     idea_refinement_service: IdeaRefinementService | None = None
     _operation_lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    _activity_lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    _active_conversations: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     vault_service: KnowledgeVaultService = field(init=False, repr=False)
     conversation_service: ConversationService = field(init=False, repr=False)
 
@@ -105,11 +108,28 @@ class IntelligenceRuntime:
         finally:
             self._operation_lock.release()
 
+    @contextmanager
+    def _track_conversation(self, conversation_id: str | None) -> Iterator[None]:
+        if conversation_id is None:
+            yield
+            return
+        with self._activity_lock:
+            self._active_conversations[conversation_id] = self._active_conversations.get(conversation_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self._activity_lock:
+                remaining = self._active_conversations.get(conversation_id, 0) - 1
+                if remaining > 0:
+                    self._active_conversations[conversation_id] = remaining
+                else:
+                    self._active_conversations.pop(conversation_id, None)
+
     def ask(
         self, query: RetrievalQuery, *, conversation_id: str | None = None,
         original_message: str | None = None,
     ) -> AnswerResult:
-        with self._operation():
+        with self._operation(), self._track_conversation(conversation_id):
             if self.answer_service is None:
                 raise RuntimeError("The local Ollama model is not configured.")
             user_message_id = None
@@ -133,14 +153,15 @@ class IntelligenceRuntime:
                 if self.conversation_service.finish_turn(
                     user_message_id, result, assistant_message_id=assistant_id,
                 ):
-                    result = result.model_copy(update={"message_id": assistant_id})
+                    title = self.conversation_service.get_title(conversation_id)
+                    result = result.model_copy(update={"message_id": assistant_id, "conversation_title": title})
             return result
 
     def rank(
         self, query: RetrievalQuery, weights: RankingWeights | None = None, *,
         conversation_id: str | None = None, original_message: str | None = None,
     ) -> IdeaRankingResult:
-        with self._operation():
+        with self._operation(), self._track_conversation(conversation_id):
             if self.idea_ranking_pipeline is None:
                 raise RuntimeError("The local Ollama model is not configured.")
             user_message_id = None
@@ -164,28 +185,40 @@ class IntelligenceRuntime:
                 if self.conversation_service.finish_turn(
                     user_message_id, result, assistant_message_id=assistant_id,
                 ):
-                    result = result.model_copy(update={"message_id": assistant_id})
+                    title = self.conversation_service.get_title(conversation_id)
+                    result = result.model_copy(update={"message_id": assistant_id, "conversation_title": title})
             return result
 
     def create_conversation(self, request: ConversationCreate):
-        with self._operation():
-            return self.conversation_service.create(request)
+        return self.conversation_service.create(request)
 
-    def list_conversations(self, *, page: int, page_size: int, mode: ConversationMode | None = None):
-        with self._operation():
-            return self.conversation_service.list(page=page, page_size=page_size, mode=mode)
+    def list_conversations(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        mode: ConversationMode | None = None,
+        search: str | None = None,
+    ):
+        # Independent read-only SQLite query using its own session; safe while index/model work runs.
+        return self.conversation_service.list(page=page, page_size=page_size, mode=mode, search=search)
 
     def get_conversation(self, conversation_id: str, *, page: int = 1, page_size: int = 100):
-        with self._operation():
-            return self.conversation_service.get(conversation_id, page=page, page_size=page_size)
+        # Independent read-only SQLite query using its own session; safe while index/model work runs.
+        return self.conversation_service.get(conversation_id, page=page, page_size=page_size)
 
     def update_conversation(self, conversation_id: str, request: ConversationUpdate):
-        with self._operation():
-            return self.conversation_service.update(conversation_id, request)
+        # Short SQLite metadata update; safe during AI generation without acquiring _operation_lock.
+        return self.conversation_service.update(conversation_id, request)
 
     def delete_conversation(self, conversation_id: str) -> None:
-        with self._operation():
-            self.conversation_service.delete(conversation_id)
+        with self._activity_lock:
+            if self._active_conversations.get(conversation_id, 0) > 0:
+                raise ConflictError(
+                    "Cannot delete a conversation while a request or refinement is still running.",
+                    code="conversation_busy",
+                )
+        self.conversation_service.delete(conversation_id)
 
     def upsert_idea_feedback(
         self, conversation_id: str, message_id: str, idea_id: str, request: IdeaFeedbackUpsert,
@@ -200,7 +233,7 @@ class IntelligenceRuntime:
     def refine_idea(
         self, conversation_id: str, message_id: str, idea_id: str, request: IdeaRefinementRequest,
     ) -> IdeaRefinementResult:
-        with self._operation():
+        with self._operation(), self._track_conversation(conversation_id):
             if self.idea_refinement_service is None:
                 raise RuntimeError("The local Ollama model is not configured.")
             return self.idea_refinement_service.refine(conversation_id, message_id, idea_id, request)
@@ -218,10 +251,9 @@ class IntelligenceRuntime:
         page: int = 1,
         page_size: int = 20,
     ):
-        with self._operation():
-            return self.conversation_service.list_saved_ideas(
-                search=search, sort_by=sort_by, sort_order=sort_order, page=page, page_size=page_size,
-            )
+        return self.conversation_service.list_saved_ideas(
+            search=search, sort_by=sort_by, sort_order=sort_order, page=page, page_size=page_size,
+        )
 
     def delete_saved_idea(self, saved_id: str) -> None:
         with self._operation():

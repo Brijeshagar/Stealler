@@ -127,3 +127,100 @@ def test_mode_mismatch_and_deleting_conversation_does_not_delete_sources(databas
         conversations.begin_turn(conversation.id, mode=ConversationMode.IDEAS, original_content="Wrong mode")
     conversations.delete(conversation.id)
     assert service.get_source(source.id) == source
+
+
+def test_automatic_naming_fallback_interpretation_and_manual_rename_protection(database):
+    from app.domain.conversation_naming import generate_fallback_title
+    from app.retrieval.contracts import IdeaRankingResult, QueryInterpretation
+
+    service = make_service(database)
+
+    # 1. Deterministic 3-7 word fallback when interpretation is None (Chat and Ideas).
+    chat = service.create(ConversationCreate(mode=ConversationMode.CHAT))
+    msg_id, _ = service.begin_turn(
+        chat.id, mode=ConversationMode.CHAT,
+        original_content="Can you explain why example.com and example.org are reserved for documentation?",
+    )
+    provisional = service.get(chat.id).title
+    assert 3 <= len(provisional.split()) <= 7
+    assert len(provisional) < 80
+    # Fails or has no interpretation -> keeps deterministic fallback title.
+    assert service.finish_turn(msg_id, AnswerResult(
+        success=True, status="answered", question="Why?", answer="Reserved.",
+    ))
+    assert service.get(chat.id).title == provisional
+
+    # 2. Interpretation-assisted upgrade on turn 1, and NO regeneration on turn 2.
+    ideas = service.create(ConversationCreate(mode=ConversationMode.IDEAS))
+    first_prompt = "Generate and rank three distinct remote team break routines using our saved sources."
+    m1, _ = service.begin_turn(ideas.id, mode=ConversationMode.IDEAS, original_content=first_prompt)
+    interp = QueryInterpretation(
+        intent="create remote team break routines",
+        task_type="creative",
+        topics=["remote team", "break routines"],
+        domain="workplace wellness",
+        constraints=[],
+        desired_output="three ranked ideas",
+        main_topic="Remote Team Break Routines",
+    )
+    assert service.finish_turn(m1, IdeaRankingResult(
+        success=True, status="ranked", question=first_prompt, interpretation=interp,
+        decision_support_note="Decision support.",
+    ))
+    auto_title = service.get(ideas.id).title
+    assert "Remote Team Break" in auto_title
+    assert 3 <= len(auto_title.split()) <= 7
+
+    # Subsequent turn does NOT rename the conversation.
+    m2, _ = service.begin_turn(ideas.id, mode=ConversationMode.IDEAS, original_content="What about budget office gear?")
+    interp2 = interp.model_copy(update={"main_topic": "Budget Office Equipment"})
+    assert service.finish_turn(m2, IdeaRankingResult(
+        success=True, status="ranked", question="Budget?", interpretation=interp2,
+        decision_support_note="Decision support.",
+    ))
+    assert service.get(ideas.id).title == auto_title
+
+    # 3. Manual rename DURING generation (even using the exact provisional title!) is never overwritten.
+    guarded = service.create(ConversationCreate(mode=ConversationMode.CHAT))
+    prompt3 = "How does SQLite FTS5 contentless search index keywords efficiently?"
+    expected_provisional = generate_fallback_title(prompt3, ConversationMode.CHAT)
+    m3, _ = service.begin_turn(guarded.id, mode=ConversationMode.CHAT, original_content=prompt3)
+    assert service.get(guarded.id).title == expected_provisional
+    service.update(guarded.id, ConversationUpdate(title=expected_provisional))
+    assert service.finish_turn(m3, AnswerResult(
+        success=True, status="answered", question=prompt3, answer="FTS5 uses inverted postings.",
+        interpretation=QueryInterpretation(
+            intent="understand FTS5 postings", task_type="research",
+            topics=["inverted index"], domain="databases", constraints=[], desired_output="explanation",
+            main_topic="SQLite FTS5 Postings Architecture",
+        ),
+    ))
+    assert service.get(guarded.id).title == expected_provisional
+
+    # 4. Explicit custom title on creation is never overwritten.
+    explicit = service.create(ConversationCreate(mode=ConversationMode.CHAT, title="Custom Research Thread"))
+    m4, _ = service.begin_turn(explicit.id, mode=ConversationMode.CHAT, original_content="Explain Python.")
+    assert service.finish_turn(m4, AnswerResult(
+        success=True, status="answered", question="Explain Python.", answer="Python is a language.",
+        interpretation=interp,
+    ))
+    assert service.get(explicit.id).title == "Custom Research Thread"
+
+
+def test_conversation_search_and_delete_protection_while_pending(database):
+    from app.core.errors import ConflictError
+    import pytest
+
+    service = make_service(database)
+    a = service.create(ConversationCreate(title="SQLite Index % Notes"))
+    b = service.create(ConversationCreate(title="Python Learning Plan"))
+
+    filtered = service.list(page=1, page_size=10, search="% Notes")
+    assert [item.id for item in filtered["items"]] == [a.id]
+    assert service.list(page=1, page_size=10, search="python")["total"] == 1
+
+    service.begin_turn(b.id, mode=ConversationMode.CHAT, original_content="Tell me about Python.")
+    with pytest.raises(ConflictError) as exc:
+        service.delete(b.id)
+    assert exc.value.code == "conversation_busy"
+    assert service.get(b.id).id == b.id

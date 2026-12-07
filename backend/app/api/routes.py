@@ -79,8 +79,9 @@ def list_conversations(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     mode: ConversationMode | None = None,
+    search: str | None = Query(default=None, min_length=1, max_length=200),
 ) -> dict:
-    return runtime.list_conversations(page=page, page_size=page_size, mode=mode)
+    return runtime.list_conversations(page=page, page_size=page_size, mode=mode, search=search)
 
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)

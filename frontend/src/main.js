@@ -1,7 +1,7 @@
 import './style.css';
 import {
-  ApiError, cancelConversationRequest, checkHealth, createConversation, failureMessage,
-  getConversation, ingestSource, isResult, listConversations, requestResult,
+  ApiError, cancelConversationRequest, checkHealth, createConversation, deleteConversation, failureMessage,
+  getConversation, ingestSource, isResult, listConversations, requestResult, updateConversation,
 } from './api.js';
 import { splitSourceMessage } from './sources.js';
 import { contextPanel, escape, icon, markdown, rankingPanel } from './render.js';
@@ -11,6 +11,9 @@ import { createSourcePicker, clearSourceDrag, readDraggedSource } from './source
 import { createIdeaFeedbackController } from './feedback.js';
 import { createIdeaRefinementController } from './refinement.js';
 import { createSavedIdeas } from './saved-ideas.js';
+import { createConfirmDialog, conversationMenuMarkup, inlineRenameMarkup } from './conversation-ui.js';
+
+const RECENT_PAGE_SIZE = 15;
 
 const state = {
   mode: 'chat',
@@ -18,12 +21,28 @@ const state = {
   turns: [],
   selected: null,
   pending: null,
+  activeRequest: null,
   healthPending: false,
   sidebarCollapsed: false,
   mobileSidebarOpen: false,
   sourcesOpen: false,
   recentConversations: [],
+  recentPage: 1,
+  recentHasNext: false,
   recentPending: false,
+  recentLoadingMore: false,
+  recentError: '',
+  activePinnedSummary: null,
+  sidebarMenuId: null,
+  sidebarEditingId: null,
+  sidebarEditingValue: '',
+  sidebarRenameError: '',
+  sidebarRenaming: false,
+  headerMenuOpen: false,
+  headerEditing: false,
+  headerEditingValue: '',
+  headerRenameError: '',
+  headerRenaming: false,
   conversationId: null,
   conversationMode: null,
   conversationTitle: 'New conversation',
@@ -56,7 +75,9 @@ document.querySelector('#app').innerHTML = `
           <span class="eyebrow">RECENT CHATS</span>
           <button class="link-button" type="button" data-view="history" aria-label="Conversation History">All history</button>
         </div>
+        <p id="recent-error" class="recent-error" role="alert" hidden></p>
         <ul id="recent-list" class="recent-list"></ul>
+        <button id="recent-show-older" class="recent-more-button" type="button" hidden>Show older</button>
       </section>
       <div class="sidebar-footer">
         <button id="health" class="health" type="button" aria-label="Check backend availability" aria-describedby="health-label" title="Check availability; this does not probe Ollama">
@@ -78,9 +99,11 @@ document.querySelector('#app').innerHTML = `
 
       <main class="workspace" data-mode="chat">
         <div class="workspace-topbar">
-          <div class="workspace-title-group">
+          <div class="workspace-title-group" id="workspace-title-group">
             <h1 id="conversation-title">New conversation</h1>
+            <div id="header-inline-rename" hidden></div>
             <span class="quiet-label" id="mode-label">CHAT</span>
+            <div id="header-conv-actions" hidden></div>
           </div>
           <button id="toggle-sources" class="sources-toggle" type="button" aria-expanded="false" aria-controls="sources-panel">
             ${icon('layers', 15)}<span>Sources used</span><span id="context-count" class="count">0</span>
@@ -137,18 +160,26 @@ document.querySelector('#app').innerHTML = `
       <main id="saved-ideas-view" class="vault-workspace" aria-label="Saved Ideas" hidden></main>
     </div>
     <aside id="history-view" class="history-overlay" aria-label="Conversation History" hidden></aside>
+    <div id="confirm-dialog" class="confirm-overlay" hidden></div>
   </div>`;
 
 const $ = (selector) => document.querySelector(selector);
 $('#context-title').tabIndex = -1;
 
+const confirmDialog = createConfirmDialog($('#confirm-dialog'));
 const vaultRoot = $('#vault-view');
 const savedIdeasRoot = $('#saved-ideas-view');
 let vault;
 let savedIdeas;
 let refinementController;
+const isConversationBusy = (conversationId) => Boolean(
+  conversationId && (
+    state.activeRequest?.conversationId === conversationId
+    || (refinementController?.isBusy() && state.conversationId === conversationId)
+  ),
+);
 const sourcePicker = createSourcePicker($('[data-slot="composer-sources"]'), {
-  isBusy: () => !!state.pending || Boolean(vault?.isBusy()) || Boolean(refinementController?.isBusy()) || Boolean(savedIdeas?.isBusy()),
+  isBusy: () => !!state.activeRequest || Boolean(vault?.isBusy()) || Boolean(refinementController?.isBusy()) || Boolean(savedIdeas?.isBusy()),
   onChange: () => {
     $('#input-error').textContent = '';
     updateInput();
@@ -158,7 +189,7 @@ const sourcePicker = createSourcePicker($('[data-slot="composer-sources"]'), {
 });
 
 function applyLibrarySource(source, targetMode) {
-  if (!source?.id || state.pending) return;
+  if (!source?.id || state.activeRequest) return;
   const switchingModeConversation = Boolean(state.conversationId && state.conversationMode !== targetMode);
   setMode(targetMode);
   setView('workspace');
@@ -200,16 +231,105 @@ refinementController = createIdeaRefinementController($('#ranking-content'), {
     await savedIdeas.toggleBookmark({ conversationId: state.conversationId, messageId, ideaId });
   },
   hydrateFeedbackHost: (hostEl, messageId, ideaId) => feedbackController.hydrateHost(hostEl, messageId, ideaId),
-  isBusy: () => !!state.pending || Boolean(vault?.isBusy()) || Boolean(savedIdeas?.isBusy()),
+  isBusy: () => !!state.activeRequest || Boolean(vault?.isBusy()) || Boolean(savedIdeas?.isBusy()),
   onBusyChange: () => updateInput(),
 });
+
+function closeConversationMenus() {
+  let changed = false;
+  if (state.sidebarMenuId) {
+    state.sidebarMenuId = null;
+    changed = true;
+  }
+  if (state.headerMenuOpen) {
+    state.headerMenuOpen = false;
+    changed = true;
+  }
+  if (changed) {
+    renderRecentChats();
+    renderHeaderTitle();
+  }
+}
+
+function resetWorkspaceConversation(targetMode = state.mode) {
+  state.conversationId = null;
+  state.conversationMode = targetMode;
+  state.conversationTitle = 'New conversation';
+  state.activePinnedSummary = null;
+  state.headerMenuOpen = false;
+  state.headerEditing = false;
+  state.headerEditingValue = '';
+  state.headerRenameError = '';
+  state.turns = [];
+  state.selected = null;
+  feedbackController.reset();
+  refinementController.reset();
+  savedIdeas.resetConversationBookmarks();
+  sourcePicker.setSelection(null, { open: false });
+  renderConversation();
+  renderInsights();
+  renderRecentChats();
+  updateInput();
+}
+
+function syncConversationRenamed(updated) {
+  if (!updated?.id) return;
+  state.recentConversations = state.recentConversations.map((item) => (
+    item.id === updated.id ? { ...item, ...updated } : item
+  ));
+  if (state.activePinnedSummary?.id === updated.id) {
+    state.activePinnedSummary = { ...state.activePinnedSummary, ...updated };
+  }
+  if (state.conversationId === updated.id) {
+    state.conversationTitle = updated.title;
+    renderHeaderTitle();
+  }
+  history?.syncUpdated(updated);
+  renderRecentChats();
+}
+
+function syncConversationDeleted(deletedId) {
+  if (!deletedId) return;
+  state.recentConversations = state.recentConversations.filter((item) => item.id !== deletedId);
+  if (state.activePinnedSummary?.id === deletedId) {
+    state.activePinnedSummary = null;
+  }
+  if (state.sidebarMenuId === deletedId) state.sidebarMenuId = null;
+  if (state.sidebarEditingId === deletedId) state.sidebarEditingId = null;
+  if (state.conversationId === deletedId) {
+    resetWorkspaceConversation(state.mode);
+  } else {
+    renderRecentChats();
+  }
+  refreshRecentConversations();
+}
 
 function resumeConversation(conversation, detail, focus = null) {
   state.conversationId = conversation.id;
   state.conversationMode = conversation.mode;
   state.conversationTitle = conversation.title;
+  state.activePinnedSummary = {
+    id: conversation.id,
+    title: conversation.title,
+    mode: conversation.mode,
+    updated_at: conversation.updated_at || new Date().toISOString(),
+    message_count: detail.total_messages ?? conversation.message_count ?? detail.messages?.length ?? 0,
+  };
+  state.headerMenuOpen = false;
+  state.headerEditing = false;
+  state.headerEditingValue = '';
+  state.headerRenameError = '';
   state.mode = conversation.mode;
   state.turns = messagesToTurns(detail.messages, conversation.mode);
+  if (state.activeRequest && state.activeRequest.conversationId === conversation.id) {
+    const liveTurn = state.activeRequest.turn;
+    const lastTurn = state.turns[state.turns.length - 1];
+    if (lastTurn && !lastTurn.result && lastTurn.text === liveTurn.text) {
+      state.turns[state.turns.length - 1] = liveTurn;
+    } else if (!state.turns.some((item) => item === liveTurn)) {
+      state.turns.push(liveTurn);
+    }
+  }
   const matchingTurn = focus?.focusMessageId
     ? state.turns.find((turn) => turn.assistantMessageId === focus.focusMessageId && turn.result)
     : null;
@@ -238,7 +358,7 @@ function resumeConversation(conversation, detail, focus = null) {
 }
 
 savedIdeas = createSavedIdeas(savedIdeasRoot, {
-  isExternalBusy: () => !!state.pending || Boolean(vault?.isBusy()) || Boolean(refinementController?.isBusy()),
+  isExternalBusy: () => !!state.activeRequest || Boolean(vault?.isBusy()) || Boolean(refinementController?.isBusy()),
   onOpenConversation: resumeConversation,
 });
 
@@ -248,6 +368,9 @@ const history = createConversationHistory(historyRoot, {
     state.conversationId = conversation.id;
     state.conversationMode = conversation.mode;
     state.conversationTitle = conversation.title;
+    state.activePinnedSummary = conversation;
+    state.headerMenuOpen = false;
+    state.headerEditing = false;
     state.mode = conversation.mode;
     state.turns = [];
     state.selected = null;
@@ -261,8 +384,13 @@ const history = createConversationHistory(historyRoot, {
     renderInsights();
     updateInput();
     $('#question').focus();
-    renderRecentChats();
+    refreshRecentConversations();
   },
+  onRenamed: syncConversationRenamed,
+  onDeleted: syncConversationDeleted,
+  confirmDelete: (options) => confirmDialog.confirm(options),
+  getActiveConversationId: () => state.conversationId,
+  isConversationBusy,
 });
 
 function setView(view) {
@@ -357,8 +485,40 @@ function responseBody(turn) {
     <button class="inspect-button" data-inspect="${turn.id}" aria-pressed="${state.selected === turn.id && state.sourcesOpen}">${inspectionLabel(turn)}</button>`;
 }
 
+function renderHeaderTitle() {
+  const titleEl = $('#conversation-title');
+  const renameHost = $('#header-inline-rename');
+  const actionsHost = $('#header-conv-actions');
+  if (!titleEl || !renameHost || !actionsHost) return;
+  const hasConv = Boolean(state.conversationId);
+  titleEl.hidden = hasConv && state.headerEditing;
+  titleEl.textContent = state.conversationTitle || 'New conversation';
+
+  renameHost.hidden = !(hasConv && state.headerEditing);
+  renameHost.innerHTML = hasConv && state.headerEditing
+    ? inlineRenameMarkup({
+      id: state.conversationId,
+      title: state.headerEditingValue,
+      error: state.headerRenameError,
+      saving: state.headerRenaming,
+      prefix: 'header',
+    })
+    : '';
+
+  actionsHost.hidden = !hasConv || state.headerEditing;
+  actionsHost.innerHTML = hasConv && !state.headerEditing
+    ? conversationMenuMarkup({
+      id: state.conversationId,
+      title: state.conversationTitle || 'New conversation',
+      isOpen: state.headerMenuOpen,
+      busy: isConversationBusy(state.conversationId),
+      prefix: 'header',
+    })
+    : '';
+}
+
 function renderConversation() {
-  $('#conversation-title').textContent = state.conversationTitle || 'New conversation';
+  renderHeaderTitle();
   $('#conversation').innerHTML = state.turns.length ? state.turns.map((turn) => `<article class="turn" data-turn="${turn.id}"><div class="user-message"><span class="message-role">YOU <span>${turn.mode === 'ideas' ? 'IDEA STUDIO' : 'CHAT'}</span></span><p>${escape(turn.text)}</p></div><div class="assistant-message"><span class="assistant-avatar">${icon('spark', 16)}</span><div class="assistant-content"><span class="message-role">STEALLER <span>${turn.pending ? 'WORKING LOCALLY' : turn.error ? 'REQUEST INCOMPLETE' : 'RESPONSE'}</span></span>${assistantBody(turn)}</div></div></article>`).join('') : welcome();
 }
 
@@ -403,40 +563,129 @@ function renderInsights() {
 
 function renderRecentChats() {
   const list = $('#recent-list');
+  const errEl = $('#recent-error');
+  const moreBtn = $('#recent-show-older');
+  if (errEl) {
+    errEl.hidden = !state.recentError;
+    errEl.textContent = state.recentError;
+  }
+  if (moreBtn) {
+    moreBtn.hidden = !state.recentHasNext;
+    moreBtn.disabled = state.recentLoadingMore;
+    moreBtn.textContent = state.recentLoadingMore ? 'Loading older…' : 'Show older';
+  }
   if (!list) return;
-  if (!state.recentConversations.length) {
+
+  const items = [...state.recentConversations];
+  if (state.conversationId && !items.some((item) => item.id === state.conversationId)) {
+    items.unshift(state.activePinnedSummary || {
+      id: state.conversationId,
+      title: state.conversationTitle || 'New conversation',
+      mode: state.conversationMode || state.mode,
+    });
+  }
+
+  if (!items.length) {
     list.innerHTML = '<li class="recent-empty">No recent chats yet</li>';
     return;
   }
-  list.innerHTML = state.recentConversations.map((item) => `<li><button class="recent-item${item.id === state.conversationId ? ' is-active' : ''}" type="button" data-recent-id="${escape(item.id)}" title="${escape(item.title)}"><span class="recent-title">${escape(item.title)}</span><small>${item.mode === 'ideas' ? 'Idea Studio' : 'Chat'}</small></button></li>`).join('');
+  list.innerHTML = items.map((item) => {
+    const isActive = item.id === state.conversationId;
+    const isEditing = state.sidebarEditingId === item.id;
+    const busy = isConversationBusy(item.id);
+    if (isEditing) {
+      return `<li class="recent-row${isActive ? ' is-active' : ''}">${inlineRenameMarkup({
+        id: item.id,
+        title: state.sidebarEditingValue,
+        error: state.sidebarRenameError,
+        saving: state.sidebarRenaming,
+        prefix: 'sidebar',
+      })}</li>`;
+    }
+    return `<li class="recent-row${isActive ? ' is-active' : ''}">
+      <button class="recent-item${isActive ? ' is-active' : ''}" type="button" data-recent-id="${escape(item.id)}" title="${escape(item.title)}" aria-current="${isActive ? 'page' : 'false'}">
+        <span class="recent-title">${escape(item.title)}</span>
+        <small>${item.mode === 'ideas' ? 'Idea Studio' : 'Chat'}</small>
+      </button>
+      ${conversationMenuMarkup({
+        id: item.id,
+        title: item.title,
+        isOpen: state.sidebarMenuId === item.id,
+        busy,
+        prefix: 'sidebar',
+      })}
+    </li>`;
+  }).join('');
 }
 
 async function refreshRecentConversations() {
-  if (state.recentPending || state.pending || vault.isBusy() || refinementController.isBusy() || savedIdeas.isBusy()) return;
+  if (state.recentPending) return;
   state.recentPending = true;
   try {
-    const page = await listConversations({ page: 1, pageSize: 8 });
+    const pageSize = Math.min(100, Math.max(RECENT_PAGE_SIZE, state.recentPage * RECENT_PAGE_SIZE));
+    const page = await listConversations({ page: 1, pageSize });
     state.recentConversations = page.items || [];
+    state.recentHasNext = Boolean(page.has_next);
+    state.recentError = '';
+    if (state.conversationId) {
+      const updatedActive = state.recentConversations.find((item) => item.id === state.conversationId);
+      if (updatedActive) {
+        state.activePinnedSummary = updatedActive;
+        if (!state.headerEditing) {
+          state.conversationTitle = updatedActive.title;
+          renderHeaderTitle();
+        }
+      }
+    }
     renderRecentChats();
-  } catch {
-    // Keep existing sidebar items if backend is busy or offline.
+  } catch (error) {
+    state.recentError = error instanceof ApiError ? error.message : 'Unable to load recent conversations.';
+    renderRecentChats();
   } finally {
     state.recentPending = false;
   }
 }
 
+async function loadOlderRecentConversations() {
+  if (state.recentLoadingMore || !state.recentHasNext) return;
+  state.recentLoadingMore = true;
+  state.recentError = '';
+  renderRecentChats();
+  try {
+    const nextPage = state.recentPage + 1;
+    const page = await listConversations({ page: nextPage, pageSize: RECENT_PAGE_SIZE });
+    const seen = new Set(state.recentConversations.map((item) => item.id));
+    for (const item of page.items || []) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        state.recentConversations.push(item);
+      }
+    }
+    state.recentPage = nextPage;
+    state.recentHasNext = Boolean(page.has_next);
+  } catch (error) {
+    state.recentError = error instanceof ApiError ? error.message : 'Unable to load older conversations.';
+  } finally {
+    state.recentLoadingMore = false;
+    renderRecentChats();
+  }
+}
+
 function updateInput() {
-  $('#send').disabled = !!state.pending || refinementController.isBusy() || savedIdeas.isBusy() || !$('#question').value.trim() || sourcePicker.isEmptyExplicit();
+  $('#send').disabled = !!state.activeRequest || refinementController.isBusy() || savedIdeas.isBusy() || !$('#question').value.trim() || sourcePicker.isEmptyExplicit();
   $('#character-count').textContent = `${$('#question').value.length.toLocaleString()} / 6,000`;
   $('#question').style.height = 'auto';
   $('#question').style.height = `${Math.min($('#question').scrollHeight, 160)}px`;
 }
 
 function setMode(mode) {
-  if (mode !== state.mode && state.conversationId && state.conversationMode !== mode && !state.pending) {
+  if (mode !== state.mode && state.conversationId && state.conversationMode !== mode && !isConversationBusy(state.conversationId)) {
     state.conversationId = null;
     state.conversationMode = mode;
     state.conversationTitle = 'New conversation';
+    state.activePinnedSummary = null;
+    state.headerMenuOpen = false;
+    state.headerEditing = false;
     state.turns = [];
     state.selected = null;
     feedbackController.reset();
@@ -444,6 +693,7 @@ function setMode(mode) {
     savedIdeas.resetConversationBookmarks();
     renderConversation();
     renderInsights();
+    renderRecentChats();
   }
   state.mode = mode;
   $('.workspace').dataset.mode = mode;
@@ -453,17 +703,22 @@ function setMode(mode) {
   $('#composer-mode').innerHTML = `${icon(mode === 'ideas' ? 'spark' : 'book', 13)} ${mode === 'ideas' ? 'Generate · evaluate · compare' : 'Grounded in your knowledge'}`;
 }
 
-async function ensureConversation(originalText) {
-  if (state.conversationId && state.conversationMode === state.mode) return;
-  if (state.conversationId && state.conversationMode !== state.mode) {
-    state.turns = []; state.selected = null;
+async function ensureConversation() {
+  if (state.conversationId && state.conversationMode === state.mode) {
+    return { id: state.conversationId, mode: state.conversationMode, title: state.conversationTitle };
   }
-  const firstLine = originalText.split(/\r?\n/, 1)[0].trim().slice(0, 197);
-  const conversation = await createConversation(state.mode, firstLine || null);
+  if (state.conversationId && state.conversationMode !== state.mode) {
+    state.turns = [];
+    state.selected = null;
+  }
+  const conversation = await createConversation(state.mode, null);
   state.conversationId = conversation.id;
   state.conversationMode = conversation.mode;
   state.conversationTitle = conversation.title;
+  state.activePinnedSummary = conversation;
   renderConversation();
+  renderRecentChats();
+  return conversation;
 }
 
 async function refreshHealth() {
@@ -483,7 +738,12 @@ async function refreshHealth() {
 
 async function submit(event) {
   event.preventDefault();
-  if (state.pending) return;
+  if (state.activeRequest) {
+    if (state.activeRequest.conversationId !== state.conversationId) {
+      $('#input-error').textContent = 'Another request is finishing in the background; wait before sending a new prompt.';
+    }
+    return;
+  }
   if (sourcePicker.isEmptyExplicit()) {
     $('#input-error').textContent = 'Select at least one source or choose Use entire library before sending.';
     updateInput();
@@ -496,29 +756,37 @@ async function submit(event) {
   const turn = {
     id: state.turns.length + 1, mode: state.mode, text, pending: true, result: null, error: null,
     ingestions: [], stage: sources.length ? 'ingestion' : 'answer', sourceIndex: 0, sourceCount: sources.length,
-    startedAt: Date.now(),
+    startedAt: Date.now(), conversationId: state.conversationId,
   };
   state.turns.push(turn);
   state.pending = controller;
+  state.activeRequest = { conversationId: state.conversationId, controller, turn };
   state.selected = null;
   $('#question').value = '';
   $('#input-error').textContent = '';
-  $('#new-session').disabled = true;
   renderConversation();
   renderInsights();
   updateInput();
   $('#conversation').scrollTop = $('#conversation').scrollHeight;
 
+  let requestConversationId = state.conversationId;
+  const isViewingTarget = () => state.view === 'workspace' && state.conversationId === requestConversationId;
+
   const ticker = setInterval(() => {
     const el = $('#waiting-elapsed');
-    if (el && turn.pending && turn.stage === 'answer') el.textContent = elapsedLabel(turn);
+    if (el && turn.pending && turn.stage === 'answer' && isViewingTarget()) el.textContent = elapsedLabel(turn);
   }, 1000);
 
   try {
-    await ensureConversation(text);
+    const conversation = await ensureConversation();
+    requestConversationId = conversation.id;
+    turn.conversationId = requestConversationId;
+    if (state.activeRequest) {
+      state.activeRequest.conversationId = requestConversationId;
+    }
     for (const [index, source] of sources.entries()) {
       turn.sourceIndex = index;
-      renderConversation();
+      if (isViewingTarget()) renderConversation();
       const saved = await ingestSource(source.kind, source.url, { signal: controller.signal });
       turn.ingestions.push(saved);
       sourcePicker.observeSavedSource(saved);
@@ -526,14 +794,17 @@ async function submit(event) {
     }
     if (question) {
       turn.stage = 'answer';
-      renderConversation();
+      if (isViewingTarget()) renderConversation();
       turn.result = await requestResult(turn.mode, question, {
         signal: controller.signal,
-        conversationId: state.conversationId,
+        conversationId: requestConversationId,
         originalMessage: text,
         sourceIds: sourcePicker.getSourceIds(),
       });
       turn.assistantMessageId = turn.result?.message_id ?? null;
+      if (turn.result?.conversation_title) {
+        syncConversationRenamed({ id: requestConversationId, title: turn.result.conversation_title });
+      }
     }
   } catch (error) {
     turn.error = error instanceof ApiError ? error.message : 'Something unexpected happened. Please try again.';
@@ -542,14 +813,16 @@ async function submit(event) {
     clearInterval(ticker);
     turn.pending = false;
     state.pending = null;
-    state.selected = turn.id;
-    $('#new-session').disabled = false;
-    renderConversation();
-    renderInsights();
+    state.activeRequest = null;
+    if (isViewingTarget()) {
+      state.selected = turn.id;
+      renderConversation();
+      renderInsights();
+      $('#conversation').scrollTop = $('#conversation').scrollHeight;
+    }
     updateInput();
-    $('#conversation').scrollTop = $('#conversation').scrollHeight;
     const healthy = await refreshHealth();
-    if (healthy && !vault.isBusy()) await refreshRecentConversations();
+    if (healthy) await refreshRecentConversations();
   }
 }
 
@@ -563,48 +836,216 @@ $('#question').addEventListener('keydown', (event) => {
 });
 $('#health').addEventListener('click', async () => {
   const healthy = await refreshHealth();
-  if (healthy && !state.pending && !vault.isBusy()) await refreshRecentConversations();
+  if (healthy) await refreshRecentConversations();
 });
 $('#sidebar-toggle').addEventListener('click', () => setSidebarCollapsed(!state.sidebarCollapsed));
 $('#mobile-menu').addEventListener('click', () => (state.mobileSidebarOpen ? closeMobileSidebar() : openMobileSidebar()));
 $('#sidebar-backdrop').addEventListener('click', closeMobileSidebar);
 $('#toggle-sources').addEventListener('click', () => setSourcesOpen(!state.sourcesOpen));
+$('#recent-show-older').addEventListener('click', () => loadOlderRecentConversations());
 $('#new-session').addEventListener('click', () => {
-  if (state.pending || (state.turns.length && !window.confirm('Clear this tab’s conversation? Your stored knowledge will not be changed.'))) return;
-  state.turns = [];
-  state.selected = null;
-  state.conversationId = null;
-  state.conversationMode = state.mode;
-  state.conversationTitle = 'New conversation';
-  feedbackController.reset();
-  refinementController.reset();
-  savedIdeas.resetConversationBookmarks();
-  sourcePicker.setSelection(null, { open: false });
+  if (state.view === 'workspace' && !state.conversationId && !state.turns.length) {
+    $('#question').focus();
+    return;
+  }
+  resetWorkspaceConversation(state.mode);
   setView('workspace');
   $('#question').value = '';
   $('#input-error').textContent = '';
-  renderConversation();
-  renderInsights();
-  renderRecentChats();
-  updateInput();
   $('#question').focus();
+});
+
+async function submitInlineRename(id, trimmedTitle, scope) {
+  if (scope === 'sidebar') {
+    state.sidebarRenaming = true;
+    state.sidebarRenameError = '';
+    renderRecentChats();
+  } else {
+    state.headerRenaming = true;
+    state.headerRenameError = '';
+    renderHeaderTitle();
+  }
+  try {
+    const updated = await updateConversation(id, { title: trimmedTitle });
+    if (scope === 'sidebar') {
+      state.sidebarEditingId = null;
+      state.sidebarEditingValue = '';
+    } else {
+      state.headerEditing = false;
+      state.headerEditingValue = '';
+    }
+    syncConversationRenamed(updated);
+  } catch (error) {
+    if (scope === 'sidebar') {
+      state.sidebarRenameError = error.message;
+      renderRecentChats();
+      $('#recent-list')?.querySelector('.inline-rename-input')?.focus();
+    } else {
+      state.headerRenameError = error.message;
+      renderHeaderTitle();
+      $('#header-inline-rename')?.querySelector('.inline-rename-input')?.focus();
+    }
+  } finally {
+    if (scope === 'sidebar') state.sidebarRenaming = false;
+    else state.headerRenaming = false;
+  }
+}
+
+document.addEventListener('submit', async (event) => {
+  const sidebarForm = event.target.closest('[data-sidebar-rename-form]');
+  if (sidebarForm) {
+    event.preventDefault();
+    if (state.sidebarRenaming) return;
+    const id = sidebarForm.dataset.sidebarRenameForm;
+    const input = sidebarForm.querySelector('.inline-rename-input');
+    const trimmed = (input?.value || '').trim();
+    if (!trimmed) {
+      state.sidebarRenameError = 'Enter a non-blank title.';
+      state.sidebarEditingValue = input?.value || '';
+      renderRecentChats();
+      $('#recent-list')?.querySelector('.inline-rename-input')?.focus();
+      return;
+    }
+    await submitInlineRename(id, trimmed, 'sidebar');
+    return;
+  }
+
+  const headerForm = event.target.closest('[data-header-rename-form]');
+  if (headerForm) {
+    event.preventDefault();
+    if (state.headerRenaming) return;
+    const id = headerForm.dataset.headerRenameForm;
+    const input = headerForm.querySelector('.inline-rename-input');
+    const trimmed = (input?.value || '').trim();
+    if (!trimmed) {
+      state.headerRenameError = 'Enter a non-blank title.';
+      state.headerEditingValue = input?.value || '';
+      renderHeaderTitle();
+      $('#header-inline-rename')?.querySelector('.inline-rename-input')?.focus();
+      return;
+    }
+    await submitInlineRename(id, trimmed, 'header');
+  }
 });
 
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('button');
-  if (!button) return;
+  if (!button) {
+    if (!event.target.closest('.conv-menu-wrap')) closeConversationMenus();
+    return;
+  }
+
+  if (button.dataset.sidebarMenu) {
+    const id = button.dataset.sidebarMenu;
+    state.headerMenuOpen = false;
+    state.sidebarMenuId = state.sidebarMenuId === id ? null : id;
+    renderHeaderTitle();
+    renderRecentChats();
+    return;
+  }
+
+  if (button.dataset.headerMenu) {
+    state.sidebarMenuId = null;
+    state.headerMenuOpen = !state.headerMenuOpen;
+    renderRecentChats();
+    renderHeaderTitle();
+    return;
+  }
+
+  if (button.dataset.sidebarRenameCancel) {
+    state.sidebarEditingId = null;
+    state.sidebarEditingValue = '';
+    state.sidebarRenameError = '';
+    renderRecentChats();
+    return;
+  }
+
+  if (button.dataset.headerRenameCancel) {
+    state.headerEditing = false;
+    state.headerEditingValue = '';
+    state.headerRenameError = '';
+    renderHeaderTitle();
+    return;
+  }
+
+  if (button.dataset.sidebarAction || button.dataset.headerAction) {
+    const scope = button.dataset.sidebarAction ? 'sidebar' : 'header';
+    const action = button.dataset.sidebarAction || button.dataset.headerAction;
+    const id = button.dataset.id;
+    const targetItem = state.recentConversations.find((entry) => entry.id === id)
+      || (state.conversationId === id ? { id, title: state.conversationTitle } : null);
+    closeConversationMenus();
+    if (!targetItem) return;
+
+    if (action === 'rename') {
+      if (scope === 'sidebar') {
+        state.sidebarEditingId = id;
+        state.sidebarEditingValue = targetItem.title;
+        state.sidebarRenameError = '';
+        renderRecentChats();
+        const input = $('#recent-list')?.querySelector('.inline-rename-input');
+        input?.focus();
+        input?.select();
+      } else {
+        state.headerEditing = true;
+        state.headerEditingValue = targetItem.title;
+        state.headerRenameError = '';
+        renderHeaderTitle();
+        const input = $('#header-inline-rename')?.querySelector('.inline-rename-input');
+        input?.focus();
+        input?.select();
+      }
+      return;
+    }
+
+    if (action === 'delete') {
+      if (isConversationBusy(id)) {
+        const msg = 'Cannot delete a conversation while a request or refinement is still running.';
+        if (scope === 'sidebar') {
+          state.recentError = msg;
+          renderRecentChats();
+        } else {
+          $('#input-error').textContent = msg;
+        }
+        return;
+      }
+      const confirmed = await confirmDialog.confirm({
+        title: `Delete “${targetItem.title}”?`,
+        message: 'This deletes the conversation, its messages, feedback, and revisions. Stored sources in My Library and Saved Ideas snapshots remain intact.',
+        triggerEl: button,
+      });
+      if (!confirmed) return;
+      try {
+        await deleteConversation(id);
+        state.recentError = '';
+        syncConversationDeleted(id);
+      } catch (error) {
+        if (scope === 'sidebar') {
+          state.recentError = error.message;
+          renderRecentChats();
+        } else {
+          $('#input-error').textContent = error.message;
+        }
+      }
+      return;
+    }
+  }
+
+  if (!button.closest('.conv-menu-wrap')) closeConversationMenus();
+
   if (button.hasAttribute('data-close-sources')) {
     setSourcesOpen(false);
     return;
   }
   if (button.dataset.recentId) {
-    if (state.pending || vault.isBusy()) return;
+    state.recentError = '';
     try {
       const detail = await getConversation(button.dataset.recentId);
       const summary = state.recentConversations.find((item) => item.id === button.dataset.recentId) || detail;
       resumeConversation(summary, detail);
-    } catch {
-      // Ignore transient selection failure; full history drawer reports detailed errors.
+    } catch (error) {
+      state.recentError = error.message;
+      renderRecentChats();
     }
     return;
   }
@@ -621,8 +1062,9 @@ document.addEventListener('click', async (event) => {
     $('#question').focus();
   }
   if (button.hasAttribute('data-cancel')) {
-    state.pending?.abort();
-    if (state.conversationId) cancelConversationRequest(state.conversationId).catch(() => {});
+    const cancelConvId = state.activeRequest?.conversationId || state.conversationId;
+    state.activeRequest?.controller?.abort();
+    if (cancelConvId) cancelConversationRequest(cancelConvId).catch(() => {});
   }
   if (button.dataset.reuse) {
     const turn = state.turns.find((item) => item.id === Number(button.dataset.reuse));
@@ -651,7 +1093,26 @@ document.addEventListener('click', async (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && state.mobileSidebarOpen) closeMobileSidebar();
+  if (event.key !== 'Escape') return;
+  if (state.sidebarEditingId) {
+    state.sidebarEditingId = null;
+    state.sidebarEditingValue = '';
+    state.sidebarRenameError = '';
+    renderRecentChats();
+    return;
+  }
+  if (state.headerEditing) {
+    state.headerEditing = false;
+    state.headerEditingValue = '';
+    state.headerRenameError = '';
+    renderHeaderTitle();
+    return;
+  }
+  if (state.sidebarMenuId || state.headerMenuOpen) {
+    closeConversationMenus();
+    return;
+  }
+  if (state.mobileSidebarOpen) closeMobileSidebar();
 });
 
 document.querySelectorAll('.sidebar-nav button[data-mode]').forEach((navButton) => {
@@ -671,7 +1132,7 @@ document.querySelectorAll('.sidebar-nav button[data-mode]').forEach((navButton) 
   navButton.addEventListener('drop', (event) => {
     event.preventDefault();
     navButton.classList.remove('is-drop-target');
-    if (state.pending || vault.isBusy()) return;
+    if (state.activeRequest || vault.isBusy()) return;
     const source = readDraggedSource(event, sourcePicker.getCatalog());
     clearSourceDrag();
     if (source?.id) applyLibrarySource(source, navButton.dataset.mode);
@@ -685,8 +1146,8 @@ updateInput();
 setMode('chat');
 setSourcesOpen(false);
 refreshHealth().then((healthy) => {
-  if (healthy && !state.pending && !vault.isBusy() && state.view === 'workspace') {
+  if (healthy && state.view === 'workspace') {
     refreshRecentConversations();
   }
 });
-setInterval(() => { if (!document.hidden && !state.pending) refreshHealth(); }, 30000);
+setInterval(() => { if (!document.hidden && !state.activeRequest) refreshHealth(); }, 30000);

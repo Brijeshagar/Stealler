@@ -24,6 +24,10 @@ class NotFoundError(SteallerError):
 class ConflictError(SteallerError):
     """The requested operation conflicts with the current resource state."""
 
+    def __init__(self, message: str = "", *, code: str = "conflict") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class DuplicateSourceError(SteallerError):
     def __init__(self, existing_source_id: str) -> None:

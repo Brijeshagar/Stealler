@@ -59,7 +59,7 @@ Runs grounded question answering (optionally persisted to a conversation).
   - `source_ids` *(optional `list[str] | null`)*
   - `conversation_id` *(optional string `1..36`)*
   - `original_message` *(optional string `1..6000`; requires `conversation_id`)*
-- **Response (`AnswerResult`, `200 OK`):** Includes `success`, `status` (`answered | insufficient_evidence | failed`), `question`, `answer`, `interpretation`, `sources` (exact `evidence_id`, `source_id`, `document_id`, `chunk_id`, `quote`, `locations`, `timestamp_url`), `retrieved_context`, `uncertainty`, `source_ids`, `warnings`, `error_code`, `diagnostics`.
+- **Response (`AnswerResult`, `200 OK`):** Includes `success`, `status` (`answered | insufficient_evidence | failed`), `question`, `answer`, optional `conversation_title`, `interpretation`, `sources` (exact `evidence_id`, `source_id`, `document_id`, `chunk_id`, `quote`, `locations`, `timestamp_url`), `retrieved_context`, `uncertainty`, `source_ids`, `warnings`, `error_code`, `diagnostics`.
 - **Failure codes (`502` / `503`):** Returns `AnswerResult` with `status: "failed"` (`503` for `llm_unavailable`, `llm_model_missing`, `embedding_unavailable`, `embedding_model_missing`, `llm_not_configured`, `runtime_busy`; `502` for provider/citation/malformed output errors).
 
 Example request:
@@ -77,7 +77,7 @@ Example request:
 ### `POST /api/v1/ideas/rank`
 Runs grounded retrieval → idea generation → 1–5 evaluation → deterministic weighted ranking.
 - **Request (`RankIdeasRequest`):** All `ConversationAwareQuery` fields plus optional `weights`: `{"novelty": 1, "feasibility": 1, "value_impact": 1}` (positive finite values).
-- **Response (`IdeaRankingResult`, `200 OK`):** Includes `success`, `status` (`ranked | insufficient_evidence | failed`), `question`, `score_scale`, `weights`, `decision_support_note`, `ranked_ideas` (each carrying UUID `idea_id`, `rank`, `aggregate_score`, `idea`, `novelty`, `feasibility`, `value_impact`), `tradeoffs`, `sources`, `retrieved_context`, `interpretation`, `limitation`, `source_ids`, `warnings`, `diagnostics`.
+- **Response (`IdeaRankingResult`, `200 OK`):** Includes `success`, `status` (`ranked | insufficient_evidence | failed`), `question`, optional `conversation_title`, `score_scale`, `weights`, `decision_support_note`, `ranked_ideas` (each carrying UUID `idea_id`, `rank`, `aggregate_score`, `idea`, `novelty`, `feasibility`, `value_impact`), `tradeoffs`, `sources`, `retrieved_context`, `interpretation`, `limitation`, `source_ids`, `warnings`, `diagnostics`.
 
 Example request:
 ```json
@@ -111,12 +111,14 @@ Full ingestion details appear in [source_ingestion_api.md](source_ingestion_api.
 
 - `POST /api/v1/conversations` → `201 Created` (`ConversationSummary`)
   - Body (`ConversationCreate`): `{"mode": "chat" | "ideas", "title": null | "..."}` (trimmed `1..200` chars or `null`).
-- `GET /api/v1/conversations` → `200 OK` paginated summaries (`page`, `page_size`, optional `mode`).
+- `GET /api/v1/conversations` → `200 OK` paginated summaries (`page`, `page_size`, optional `mode`, optional `search` substring `1..200` chars matching `title`).
 - `GET /api/v1/conversations/{conversation_id}` → `200 OK` (`ConversationDetail`, query `message_page`, `page_size`):
   - Returns `ConversationSummary` metadata plus `messages` (`ConversationMessageRecord`), `idea_feedback` (`list[IdeaFeedbackRecord]`), `idea_revisions` (`list[IdeaRevisionRecord]`), `saved_ideas` (`list[SavedIdeaRecord]`), and pagination fields (`message_page`, `message_page_size`, `total_messages`, `has_older_messages`).
-- `PATCH /api/v1/conversations/{conversation_id}` (`ConversationUpdate`: optional `title`, `mode`) → `200 OK` (`409` if attempting to change `mode` after messages exist).
-- `DELETE /api/v1/conversations/{conversation_id}` → `204 No Content` (cascades messages, feedback, and revisions; preserves Library sources/documents and sets `saved_ideas` parent FKs to `NULL` so bookmarks retain their snapshot).
+- `PATCH /api/v1/conversations/{conversation_id}` (`ConversationUpdate`: optional `title`, `mode`) → `200 OK` (`409` if attempting to change `mode` after messages exist). Concurrent manual renames advance `updated_at` monotonically and are protected against overwriting by turn-1 auto-naming.
+- `DELETE /api/v1/conversations/{conversation_id}` → `204 No Content` (`409` `conversation_busy` if an active request/refinement or `pending` message exists; otherwise cascades messages, feedback, and revisions while preserving Library sources/documents and setting `saved_ideas` parent FKs to `NULL` so bookmarks retain their snapshot).
 - `POST /api/v1/conversations/{conversation_id}/cancel` → `200 OK` `{"cancelled": bool}` (does not acquire the blocking LLM lock so stop requests register immediately while Ollama runs).
+
+> **Concurrency boundary:** Heavy retrieval/generation/refinement/index/Vault/bookmark mutations acquire `_operation_lock` (`503 runtime_busy`). Independent conversation listing/reading/creation/renaming/deletion and `GET /api/v1/saved-ideas` bypass `_operation_lock` via isolated SQLite sessions so browsing and renaming stay responsive during Ollama execution.
 
 ---
 
