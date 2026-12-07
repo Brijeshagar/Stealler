@@ -12,6 +12,7 @@ from app.llm.prompts import (
 )
 from app.llm.providers import LLMProvider
 from app.domain.conversation_schemas import ConversationContextMessage
+from app.retrieval.conversation_intent import maybe_conversational_reply
 from app.retrieval.conversation_understanding import resolve_conversation_query
 from app.core.types import SourceType
 from app.core.youtube_urls import parse_youtube_url
@@ -49,6 +50,28 @@ class AnswerService:
                 if resolution.warning:
                     warnings.append(resolution.warning)
                     logger.info("Query interpretation unavailable or ambiguous; using safe request text")
+                conversational = maybe_conversational_reply(
+                    query.text,
+                    interpretation,
+                    history=conversation_history,
+                )
+                if conversational is not None:
+                    kind, reply = conversational
+                    diagnostics["conversational_kind"] = kind
+                    diagnostics["elapsed_seconds"] = round(time.monotonic() - start, 3)
+                    return AnswerResult(
+                        success=True,
+                        status="answered",
+                        question=query.text,
+                        answer=reply,
+                        interpretation=interpretation,
+                        sources=[],
+                        retrieved_context=[],
+                        uncertainty="Conversational reply: no stored library sources were searched or cited for this message.",
+                        source_ids=query.source_ids,
+                        warnings=warnings,
+                        diagnostics=diagnostics,
+                    )
             # Preserve the user's words and constraints in the embedding query. Interpretation
             # determines answer task instructions, not an unconstrained LLM query rewrite.
             retrieval = self.retriever.retrieve(retrieval_query)

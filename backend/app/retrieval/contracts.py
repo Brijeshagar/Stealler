@@ -113,6 +113,16 @@ class QueryInterpretation(Contract):
     standalone_query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)] | None = None
     expected_output_format: ShortText | None = None
     requires_context: bool | None = None
+    interaction_kind: Literal[
+        "greeting",
+        "capability",
+        "offer_to_share",
+        "needs_clarification",
+        "knowledge_question",
+        "creative_request",
+        "followup",
+    ] | None = None
+    clarifying_question: ShortText | None = None
 
 
 class EvidenceQuote(Contract):

@@ -53,7 +53,7 @@ flowchart TD
   - `main.js`: Top-level view routing (`workspace`, `vault`, `saved-ideas`), mode switching (`chat`, `ideas`), request lifecycle with active-view isolation across conversation switches, elapsed timer updates, sidebar `Show older` pagination, inline rename sync, and conversation resumption.
   - `conversation-ui.js`: Shared three-dot (`⋮`) action menus, accessible inline rename inputs (`Enter` save / `Escape` cancel), and in-app delete confirmation dialogs.
   - `api.js`: Strictly validated HTTP client wrapping `/api/v1/*`, timeouts, abort handling, and safe error translation (including `409 conversation_busy` and searchable conversation listing).
-  - `render.js`: Safe escaped Markdown subset (`paragraphs`, `headings`, `lists`, `bold`, `inline/fenced code`, individually clickable `[E#]` citation buttons), exact preserved source blockquotes, and `Idea Studio` card rendering.
+  - `render.js`: Safe escaped Markdown subset (`paragraphs`, `headings`, bullet and grouped ordered `<ol>` lists, `bold`, `inline/fenced code`, individually clickable `[E#]` citation buttons), exact preserved source blockquotes, and `Idea Studio` card rendering.
   - `source-picker.js`: Collapsible composer source picker (`Use entire library` default, searchable checkboxes, removable source chips, empty-selection guard, and drag-and-drop / My Library **Use in Idea Studio** wiring).
   - `feedback.js`: Inline 1–5 star selector, 6 bounded feedback tags, 2,000-character comment editor, save/clear state.
   - `refinement.js`: **Improve idea** composer, instruction input, source-scope selection, revision tabs (`v1`, `v2`, ...), side-by-side Original vs Revision comparison, and bookmark toggle integration.
@@ -91,17 +91,18 @@ flowchart LR
 
 ## Grounded Chat & Idea Studio pipelines
 
-### Grounded Chat (`retrieval/answering.py`)
+### Grounded Chat (`retrieval/answering.py`, `retrieval/conversation_intent.py`)
 
-1. If conversation history exists and `source_ids != []`, `resolve_conversation_query()` extracts intent, topic, entities, resolved/ambiguous references, and a standalone query while checking that every resolved target literally appears in prior turns (failing closed when ambiguous or fabricated). **Prior turns are never forwarded as factual evidence.**
-2. `HybridRetriever.retrieve()` returns bounded chunks fitting within `STEALLER_CONTEXT_CHARACTERS` (default `8000`). Empty context returns `status="insufficient_evidence"` without calling generation.
-3. Prompt builder `answer_request()` passes numbered `evidence_id` passages (`E1`, `E2`, ...) and pre-extracted substring `quote_options` (`E1Q1`, ...).
-4. `parse_answer_draft()` and `AnswerService.ask()` verify every citation ID exists and its `quote` is an exact substring of the corresponding chunk (`chunk.text`), resolving character offsets and YouTube timestamps deterministically.
+1. `resolve_conversation_query()` extracts `interaction_kind`, optional `clarifying_question`, intent, topic, entities, user constraints (location, platform, audience, counts), resolved/ambiguous references, and standalone query—checking literal history grounding when prior context exists (**prior turns are never forwarded as factual evidence**).
+2. `maybe_conversational_reply()` handles greetings, capability questions, offer-to-share messages, and concise clarifications using only the single understanding pass without unnecessary retrieval or fabricated citations.
+3. For knowledge and personalized creative requests, `HybridRetriever.retrieve()` returns bounded chunks fitting within `STEALLER_CONTEXT_CHARACTERS` (default `8000`). Empty context returns `status="insufficient_evidence"` without calling generation.
+4. Prompt builder `answer_request()` (`grounded-qa-v4`) passes numbered `evidence_id` passages (`E1`, `E2`, ...) and pre-extracted substring `quote_options` (`E1Q1`, ...), instructing multi-source synthesis and practical application tailored to user constraints while distinguishing cited principles from suggested applications.
+5. `parse_answer_draft()` and `AnswerService.ask()` verify every citation ID exists and its `quote` is an exact substring of the corresponding chunk (`chunk.text`), resolving character offsets and YouTube timestamps deterministically.
 
 ### Idea Studio: generation, evaluation & deterministic ranking (`ideas.py`, `evaluation.py`, `ranking.py`)
 
-1. **Generation:** Produces distinct, grounded candidate ideas (`approach`, `title`, `description`, `rationale`, `supporting_evidence`), validating citations and uniqueness.
-2. **Evaluation:** Evaluates each idea independently on integer scales `1–5` for `novelty` (UI: *Originality*), `feasibility` (UI: *Ease of implementation*), and `value_impact` (UI: *Potential impact*), requiring grounded explanations and exact supporting evidence quotes.
+1. **Generation:** Produces 1–5 (targeting 3) distinct, practical, grounded candidate ideas (`approach`, `title`, `description`, `rationale`, `supporting_evidence`), rejecting invalid citations first and gracefully deduplicating overlapping candidates into distinct options (keeping at least 1 valid representative with friendly warnings when fewer than 3 remain).
+2. **Evaluation:** Evaluates each kept idea concisely (`1–2` brief sentences and `1–2` strongest evidence citations per dimension) on integer scales `1–5` for `novelty` (UI: *Originality*), `feasibility` (UI: *Ease of implementation*), and `value_impact` (UI: *Potential impact*) so evaluation stays within the 1,800-token output budget.
 3. **Deterministic ranking:** Computes `aggregate_score` as the weighted arithmetic mean (`RankingWeights` normalized weights, defaulting to equal `1/3` weights), preserves exact ties in rank (`#1`, `#2`, `#2`), and derives score-supported `tradeoffs` algorithmically from opposing score directions or balanced-vs-specialized spreads. **The LLM never computes aggregate scores or rank order.**
 
 ### Feedback, refinement & saved ideas (`conversations.py`, `refinement.py`)

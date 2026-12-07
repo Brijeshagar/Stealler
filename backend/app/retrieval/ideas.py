@@ -82,7 +82,7 @@ class IdeaGenerationService:
                 )
 
             raw = self.llm.generate(idea_generation_request(query.text, interpretation, context, response_history))
-            ideas, limitation = parse_idea_draft(raw, context)
+            ideas, limitation = parse_idea_draft(raw, context, warnings=warnings)
             diagnostics["elapsed_seconds"] = round(time.monotonic() - start, 3)
             if limitation:
                 return IdeaGenerationResult(

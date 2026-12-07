@@ -312,7 +312,7 @@ test('Enter sends the actual answer request contract and renders formatted answe
   await expect(page.locator('.message-copy strong')).toHaveText('reserved for documentation');
   await expect(page.locator('.message-copy li')).toHaveText(['Not for registration', 'Not for transfer']);
   await expect(page.getByRole('textbox')).toHaveValue('');
-  await expect(page.getByText('not previous messages.', { exact: false })).toBeVisible();
+  await expect(page.getByText('factual claims stay grounded in stored sources.', { exact: false })).toBeVisible();
 });
 
 test('Shift+Enter adds a newline without submitting', async ({ page }) => {

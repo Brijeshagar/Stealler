@@ -56,15 +56,16 @@ STEALLER is a working local-first personal knowledge and idea-engineering worksp
 
 | Check | Command | Result |
 | --- | --- | --- |
-| **Backend regression suite** | `.\.venv\Scripts\python.exe -m pytest backend/tests --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** (273.67s) |
+| **Prior full backend baseline** *(checkpoint `ea78f2a`)* | `.\.venv\Scripts\python.exe -m pytest backend/tests --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** (273.67s) |
+| **Targeted backend suite** *(Task 18 affected modules)* | `.\.venv\Scripts\python.exe -m pytest backend/tests/test_idea_*.py backend/tests/test_saved_ideas.py backend/tests/test_grounded_answers.py backend/tests/test_followup_understanding.py backend/tests/test_conversations.py backend/tests/test_runtime_conversations.py backend/tests/test_api.py backend/tests/test_source_scoped_retrieval.py backend/tests/test_intelligence_integration.py --basetemp="E:\Stealler\.pytest-tmp" -ra` | **148 passed, 0 failed, 0 skipped** (129.26s) |
 | **Frontend contract check** | `.\.venv\Scripts\python.exe frontend\tests\check_contracts.py` | **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`) |
-| **Non-live frontend suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **73 passed, 0 failed, 0 skipped** (2.0m, mocked `/api/v1/**`) |
-| **Frontend production build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** in `434ms` (`15 modules`) |
+| **Non-live frontend suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **74 passed, 0 failed, 0 skipped** (1.3m, mocked `/api/v1/**`) |
+| **Frontend production build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** in `514ms` (`15 modules`) |
 | **SQLite integrity & schema** | `PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA user_version;` | `[('ok',)]`, `[]` (no violations), version **`5`** |
 | **Semantic index consistency** | Vector/manifest audit vs `documents (is_active=1)` | `734` vectors (`384`-d) matching `734` manifest chunks, `0` missing, `0` stale |
-| **Launcher live startup** | `cmd.exe /c '"E:\Stealler\Start STEALLER.cmd" -NoBrowser'` | Backend `127.0.0.1:8000` + Frontend `127.0.0.1:5173` accessible; `/api/v1/sources`, `/conversations`, `/saved-ideas` returning `200`; live conversation auto-naming, rename, search, and safe deletion verified with Ollama (`qwen3:8b`) |
+| **Live Task 18 presentation check** | `http://127.0.0.1:5173/` against FastAPI (`8000`) + Ollama (`qwen3:8b`) | Travel vlog Idea Studio (`3` ranked ideas, `59.53s`), Bali Top 5 tips (`5` `<ol>` tips / `2` sources, `19.75s`), music offer-to-share clarification (`0` retrieved/cited, `5.57s`), Bali opening hooks (`3` prose hooks / `2` sources, `18.10s`) |
 
-> **Note on live specs:** Updated selectors in `frontend/tests/workspace.live.spec.js` and `frontend/tests/ingestion.live.spec.js` were aligned with modern UI copy, while full public-web `playwright.live.config.js` specs remain an optional manual step (targeted live Saved Ideas and Conversation Management / Ollama browser verifications passed cleanly alongside the 73-test mocked suite).
+> **Note on live specs:** Updated selectors in `frontend/tests/workspace.live.spec.js` and `frontend/tests/ingestion.live.spec.js` were aligned with modern UI copy, while full public-web `playwright.live.config.js` specs remain an optional manual step (targeted live Saved Ideas, Task 17B/17C Conversation Management, and Task 18 presentation verifications passed cleanly alongside the 74-test mocked suite).
 
 ---
 

@@ -118,9 +118,10 @@ Open **http://127.0.0.1:5173/** after `http://127.0.0.1:8000/api/v1/health` retu
 
 | Check | Exact command | Verified baseline |
 | --- | --- | --- |
-| **Backend pytest suite** | `.\.venv\Scripts\python.exe -m pytest --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** |
+| **Backend full regression baseline** *(prior checkpoint `ea78f2a`)* | `.\.venv\Scripts\python.exe -m pytest backend/tests --basetemp="E:\Stealler\.pytest-tmp" -ra` | **534 passed, 0 failed, 0 skipped** *(prior complete suite)* |
+| **Targeted backend suite** *(Task 18 affected modules)* | `.\.venv\Scripts\python.exe -m pytest backend/tests/test_idea_*.py backend/tests/test_saved_ideas.py backend/tests/test_grounded_answers.py backend/tests/test_followup_understanding.py backend/tests/test_conversations.py backend/tests/test_runtime_conversations.py backend/tests/test_api.py backend/tests/test_source_scoped_retrieval.py backend/tests/test_intelligence_integration.py --basetemp="E:\Stealler\.pytest-tmp" -ra` | **148 passed, 0 failed, 0 skipped** |
 | **Contract fixture sync** | `.\.venv\Scripts\python.exe frontend\tests\check_contracts.py` | **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`) |
-| **Non-live Playwright suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **73 passed, 0 failed, 0 skipped** (mocked API routes) |
+| **Non-live Playwright suite** | `Set-Location frontend; node .\scripts\run-playwright.js` | **74 passed, 0 failed, 0 skipped** (mocked API routes) |
 | **Production frontend build** | `Set-Location frontend; node .\node_modules\vite\bin\vite.js build` | **Passed** (`dist/` built cleanly) |
 | **Live Playwright suite** *(optional, not in final regression)* | `Set-Location frontend; node .\scripts\run-playwright.js --config playwright.live.config.js` | Selectors updated; requires running backend/Ollama + live web fetch and was **not rerun** as part of final regression |
 
@@ -142,14 +143,14 @@ E:\Stealler/
       domain/                Pydantic contracts, SourceService, ConversationService, conversation naming, feedback/revisions/bookmarks
       ingestion/             SSRF-hardened HTTP transport, Trafilatura webpage adapter, YouTube caption adapter
       llm/                   Ollama provider, prompt builders, answer/idea/refinement selection parsers
-      retrieval/             Chunking, FAISS semantic index, SQLite FTS5 keyword index, RRF hybrid fusion, evaluation, ranking, refinement, scoped runtime lock
+      retrieval/             Chunking, FAISS semantic index, SQLite FTS5 keyword index, RRF hybrid fusion, evaluation, ranking, refinement, conversational intent, scoped runtime lock
       vault/                 Paginated source inspection, bounded preview, chunk listing, update/delete orchestration
     scripts/                 Live smoke and conversation verification utilities
-    tests/                   534 unit, contract, migration, API, retrieval, and lifecycle tests
+    tests/                   Automated unit, contract, migration, API, retrieval, and lifecycle tests (534 in prior complete baseline; 148 targeted in Task 18)
   frontend/
     index.html               Single-page shell
     vite.config.js           Local-origin boundary middleware and allowlisted /api/v1 proxy
-    playwright.config.js     Non-live mocked Playwright config (73 specs)
+    playwright.config.js     Non-live mocked Playwright config (74 specs)
     playwright.live.config.js Live browser config (not included in non-live regression)
     scripts/run-playwright.js Playwright runner
     src/                     Modular vanilla JS UI (Chat, Idea Studio, My Library, Saved Ideas, Source Picker, Feedback, Refinement, History)

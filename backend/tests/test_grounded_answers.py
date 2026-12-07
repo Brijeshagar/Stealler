@@ -214,3 +214,61 @@ def test_quote_citations_preserve_relevant_transcript_timestamp(service):
     assert result.success
     assert result.sources[0].locations == [locations[1]]
     assert result.sources[0].timestamp_url.endswith("&t=30s")
+
+
+@pytest.mark.parametrize(("text", "kind", "expected_phrase"), [
+    ("Hello!", "greeting", "STEALLER"),
+    ("What can you help me with?", "capability", "Grounded Chat"),
+    ("Can you choose music if I share some ideas with you?", "offer_to_share", "mood"),
+    ("Pick music for my video", "needs_clarification", "happy to help"),
+])
+def test_conversational_intents_respond_naturally_without_fabricating_citations(service, text, kind, expected_phrase):
+    interp = {**INTERPRETATION, "interaction_kind": kind, "clarifying_question": None}
+    llm = FakeLLM(interp)
+    pipeline, embedding = make_pipeline(service, llm, "PRO Editor orchestral calm video soundtrack music guide.")
+    result = pipeline.ask(RetrievalQuery(text=text))
+    assert result.success and result.status == "answered"
+    assert len(llm.requests) == 1
+    assert embedding.query_calls == []
+    assert result.sources == [] and result.retrieved_context == []
+    assert expected_phrase in result.answer
+    assert "orchestral" not in result.answer.lower()
+    assert result.diagnostics["conversational_kind"] == kind
+
+
+def test_followup_after_conversational_offer_retrieves_and_cites_evidence(service):
+    history = [
+        ConversationContextMessage(role="user", content="Can you choose music if I share some ideas with you?"),
+        ConversationContextMessage(role="assistant", content="Yes—share your ideas and mood/platform details."),
+    ]
+    llm = FakeLLM(
+        contextual_understanding(
+            "Choose music for a fast-paced Python coding tutorial on Instagram Reels.",
+            mention="it", resolved_to="music", interaction_kind="followup",
+        ),
+        answer_from_evidence,
+    )
+    pipeline, embedding = make_pipeline(service, llm, "Python helps people learn programming with crisp pacing.")
+    result = pipeline.ask(RetrievalQuery(text="It is a fast-paced Instagram coding montage"), conversation_history=history)
+    assert result.success and result.status == "answered"
+    assert len(llm.requests) == 2
+    assert len(embedding.query_calls) == 1
+    assert len(result.sources) == 1
+
+
+def test_personalized_request_preserves_constraints_in_prompt(service):
+    custom_interp = {
+        **INTERPRETATION,
+        "task_type": "creative",
+        "interaction_kind": "creative_request",
+        "entities": ["Bali", "Instagram"],
+        "constraints": ["5 tips", "Bali", "Instagram"],
+    }
+    llm = FakeLLM(custom_interp, answer_from_evidence)
+    pipeline, _ = make_pipeline(service, llm, "Python travel hook and Instagram editing principles.")
+    result = pipeline.ask(RetrievalQuery(text="Top 5 tips for my next travel video for Bali on Instagram", min_score=-1))
+    assert result.success and result.status == "answered"
+    prompt_user = json.loads(llm.requests[1].user)
+    assert prompt_user["user_request"] == "Top 5 tips for my next travel video for Bali on Instagram"
+    assert prompt_user["interpreted_query"]["constraints"] == ["5 tips", "Bali", "Instagram"]
+    assert "primary task" in llm.requests[1].system

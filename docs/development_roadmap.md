@@ -1,6 +1,6 @@
 # Development Roadmap
 
-This roadmap tracks implemented milestones, current limitations, and deferred future enhancements for STEALLER. Claims regarding completed features reflect verified codebase state and the current regression baseline (**534 backend pytest tests passed**, **73 non-live frontend Playwright tests passed**, **SQLite schema version 5**).
+This roadmap tracks implemented milestones, current limitations, and deferred future enhancements for STEALLER. Claims regarding completed features reflect verified codebase state (**534 backend tests** in the complete `ea78f2a` baseline; **148 targeted backend tests** and **74 non-live frontend Playwright tests** passing on the current Task 18 checkpoint, **SQLite schema version 5**).
 
 ## Completed phases & milestones
 
@@ -47,6 +47,11 @@ Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with O
 - Added sidebar **Show older** pagination, pinned active indicator, searchable/paginated Conversation History (`GET /api/v1/conversations?search=...`), shared three-dot (`⋮`) menus across sidebar/History/header, inline renaming (`Enter`/`Escape`) synced across views, surfaced API error messages, and accessible in-app deletion confirmation dialogs.
 - Scoped `IntelligenceRuntime._operation_lock` to heavy generation/refinement/index/Vault/bookmark writes so read-only conversation/saved-idea queries and metadata updates remain responsive concurrently, added `_activity_lock` active-conversation deletion protection (`409 conversation_busy`), isolated switched frontend views during background generation, and verified **534 backend passed** and **73 non-live Playwright passed** alongside live Ollama browser tests.
 
+### Conversational Intelligence & Idea Generation Reliability (complete)
+- Updated `llm/idea_generation.py` and `llm/idea_evaluation.py` to generate 3 practical, non-repetitive candidate ideas (`1..5` accepted), gracefully deduplicate overlapping ideas while keeping `1` valid representative and emitting friendly warnings, preserve strict citation & source-scope checks, and keep evaluation concise within the 1,800-token output cap.
+- Added single-call conversational intent routing (`retrieval/conversation_intent.py`, `QueryInterpretation.interaction_kind` / `clarifying_question`) for greetings, capability questions, offer-to-share replies, and clarifications without unnecessary retrieval or fabricated citations, plus `grounded-qa-v4` multi-source personalized synthesis (`prompts.py`) avoiding raw transcript timestamps in claim text.
+- Upgraded `render.js` ordered-list rendering (`<ol>`), singular single-idea summaries, duplicate/insufficient-evidence copy, and truthful composer notes; verified **148 targeted backend tests**, **74 non-live Playwright tests**, and live Ollama presentation checks.
+
 ---
 
 ## Remaining limitations (current release)
@@ -54,7 +59,7 @@ Added `Start STEALLER.cmd`, `start-stealler.ps1`, and `stop-stealler.ps1` with O
 - **Single-user loopback deployment only:** No authentication, authorization roles, HTTPS termination, or multi-user data separation. Not hardened or intended for public hosting.
 - **Supported source formats:** UI and HTTP ingestion support HTTP(S) webpages and YouTube transcripts (`watch`, `youtu.be`, `Shorts` with available captions). Direct PDF uploads, DOCX/Markdown file ingestion UI, and local folder indexing are not yet implemented.
 - **Synchronous local inference:** Blocking Ollama HTTP generation holds the runtime lock and cannot be preempted mid-generation; cancellation stops browser waiting and prevents storing late assistant results.
-- **No external corpus search/live verification in CI:** The automated regression baseline uses deterministic mocks/fakes (`534` backend, `73` non-live frontend). Updated live Playwright specs (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology, while full public-web E2E specs are left as an optional manual run (targeted live browser verification against Ollama `qwen3:8b` passed).
+- **No external corpus search/live verification in CI:** The automated regression baseline uses deterministic mocks/fakes (`534` full backend baseline at `ea78f2a`; `148` targeted backend tests and `74` non-live frontend tests on Task 18). Updated live Playwright specs (`workspace.live.spec.js`, `ingestion.live.spec.js`) were aligned to current UI terminology, while full public-web E2E specs are left as an optional manual run (targeted live browser verification against Ollama `qwen3:8b` passed).
 - **Heuristic extraction & LLM judgment bounds:** Webpage extraction is heuristic, YouTube retrieval requires captions without upstream restrictions, and AI scores/claims remain unverified decision support.
 
 ---

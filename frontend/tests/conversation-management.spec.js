@@ -222,3 +222,93 @@ test('surfaces sidebar click error cleanly instead of failing silently', async (
   await expect(page.locator('#recent-error')).toBeVisible();
   await expect(page.locator('#recent-error')).toContainText('no longer available');
 });
+
+test('renders numbered recommendations as ordered list and supports single-idea ranking, feedback, and saving', async ({ page }) => {
+  const firstIdea = { ...structuredClone(ranked.ranked_ideas[0]), idea_id: 'idea-single-1' };
+  const singleRanked = {
+    ...structuredClone(ranked),
+    ranked_ideas: [firstIdea],
+    tradeoffs: [],
+    warnings: ['Only 1 distinct grounded idea could be retained from the available sources.'],
+  };
+  let feedbackBody = null;
+  let saveBody = null;
+
+  await page.route('**/*', (route) => {
+    if (new URL(route.request().url()).hostname !== '127.0.0.1') throw new Error('No external traffic allowed.');
+    return route.continue();
+  });
+  await page.route('**/api/v1/health', (route) => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/api/v1/conversations?*', (route) => route.fulfill({
+    json: { items: [], page: 1, page_size: 15, total: 0, has_next: false },
+  }));
+  await page.route('**/api/v1/conversations', (route) => {
+    if (route.request().method() === 'POST') {
+      const mode = route.request().postDataJSON().mode || 'chat';
+      return route.fulfill({
+        status: 201,
+        json: { id: `conv-${mode}`, title: 'New conversation', mode, created_at: '2026-12-07T09:00:00Z', updated_at: '2026-12-07T09:00:00Z', message_count: 0 },
+      });
+    }
+    return route.continue();
+  });
+  await page.route('**/api/v1/answer', (route) => route.fulfill({
+    json: {
+      ...structuredClone(answer),
+      answer: '1. **Lead with contrast**: Frame Bali streets early. [E1]\n\n2. **Keep cuts tight**: Match pacing to scenes. [E1]',
+      conversation_title: 'Bali Video Pacing Tips',
+    },
+  }));
+  await page.route('**/api/v1/ideas/rank', (route) => route.fulfill({
+    json: { ...singleRanked, message_id: 'msg-single', conversation_title: 'Single Travel Concept' },
+  }));
+  await page.route('**/api/v1/conversations/conv-ideas/messages/msg-single/ideas/*/feedback', (route) => {
+    feedbackBody = route.request().postDataJSON();
+    return route.fulfill({
+      json: {
+        id: 'fb-1', conversation_id: 'conv-ideas', message_id: 'msg-single',
+        idea_id: singleRanked.ranked_ideas[0].idea_id || 'idea-1',
+        rating: feedbackBody.rating, tags: feedbackBody.tags || [], comment: feedbackBody.comment || '',
+        created_at: '2026-12-07T09:01:00Z', updated_at: '2026-12-07T09:01:00Z',
+      },
+    });
+  });
+  await page.route('**/api/v1/saved-ideas', (route) => {
+    if (route.request().method() === 'POST') {
+      saveBody = route.request().postDataJSON();
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: 'saved-single-1', conversation_id: 'conv-ideas', message_id: 'msg-single',
+          revision_id: null, idea_id: saveBody.idea_id, conversation_title: 'Single Travel Concept',
+          conversation_available: true, is_revision: false, revision_number: null,
+          root_idea_id: saveBody.idea_id, parent_idea_id: null,
+          ranked_idea: singleRanked.ranked_ideas[0], feedback: feedbackBody,
+          sources: singleRanked.sources, created_at: '2026-12-07T09:02:00Z',
+        },
+      });
+    }
+    return route.fulfill({ json: { items: [], page: 1, page_size: 20, total: 0, has_next: false } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('textbox', { name: 'Your question' }).fill('Top 2 tips for my Bali video');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await expect(page.locator('.message-copy ol li')).toHaveCount(2);
+  await expect(page.locator('.message-copy ol li').first()).toContainText('Lead with contrast');
+
+  await page.getByRole('button', { name: 'Idea Studio', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Your question' }).fill('Generate travel vlog ideas');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await expect(page.locator('.idea-response-title')).toHaveText('1 grounded idea. A clearer perspective.');
+  await expect(page.locator('.warning')).toContainText('Only 1 distinct grounded idea');
+  await expect(page.getByTestId('idea-card')).toHaveCount(1);
+
+  await page.locator('.idea-card').getByRole('button', { name: 'Rate 5 out of 5 stars' }).click();
+  await page.locator('.idea-card [data-feedback-action="save"]').click();
+  await expect.poll(() => feedbackBody?.rating).toBe(5);
+
+  await page.locator('.idea-card [data-bookmark-idea="idea-single-1"]').click();
+  await expect.poll(() => saveBody?.message_id).toBe('msg-single');
+  await expect(page.locator('.idea-card [data-bookmark-idea="idea-single-1"]')).toHaveText('Saved ✓');
+});

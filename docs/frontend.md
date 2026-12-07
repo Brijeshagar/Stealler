@@ -79,7 +79,7 @@ Run from the repository root in PowerShell (invoking Node directly avoids blocke
 # 1. Validate browser fixtures against Python contracts
 .\.venv\Scripts\python.exe frontend\tests\check_contracts.py
 
-# 2. Run all 73 non-live Playwright specs (uses Microsoft Edge on Windows via playwright.config.js)
+# 2. Run all 74 non-live Playwright specs (uses Microsoft Edge on Windows via playwright.config.js)
 Set-Location frontend
 node .\scripts\run-playwright.js
 
@@ -89,8 +89,8 @@ node .\node_modules\vite\bin\vite.js build
 
 Verified baseline results:
 - `check_contracts.py`: **Passed** (`AnswerResult`, `IdeaRankingResult`, `IndexedIngestionResult`).
-- `run-playwright.js`: **73 passed, 0 failed, 0 skipped** across `workspace.spec.js`, `conversation-management.spec.js`, `proxy.spec.js`, `source-selection.spec.js`, `idea-feedback.spec.js`, `idea-refinement.spec.js`, and `saved-ideas.spec.js`.
-- `vite build`: **Passed** (`15 modules transformed`, clean bundle in `frontend/dist/`).
+- `run-playwright.js`: **74 passed, 0 failed, 0 skipped** across `workspace.spec.js`, `conversation-management.spec.js`, `proxy.spec.js`, `source-selection.spec.js`, `idea-feedback.spec.js`, `idea-refinement.spec.js`, and `saved-ideas.spec.js`.
+- `vite build`: **Passed** (`514ms`, `15 modules transformed`, clean bundle in `frontend/dist/`).
 
 If port `5173` is already busy, set `$env:STEALLER_TEST_PORT = "5174"` before running Playwright (for non-live specs; note `proxy.spec.js` spawns its own dev/preview subprocesses on free dynamic ports). On non-Windows hosts or if Microsoft Edge is absent, install Chromium (`npx playwright install chromium`) and clear/override `PLAYWRIGHT_CHANNEL`.
 
@@ -104,7 +104,7 @@ Set-Location frontend
 node .\scripts\run-playwright.js --config playwright.live.config.js
 ```
 
-> **Verification status:** Outdated UI selectors in `workspace.live.spec.js` and `ingestion.live.spec.js` were updated to match modern terminology (`"Ready to use"`, `"Idea Studio"`, `"Your question"`, `#toggle-sources`, `"Originality"`/`"Ease of implementation"`/`"Potential impact"`), **but these live specs were not rerun** as part of final regression (only the 73-test non-live suite ran alongside targeted live browser verifications for Saved Ideas (`live_verify_13.mjs`, 0 AI calls) and Task 17B/17C conversation management against Ollama `qwen3:8b`).
+> **Verification status:** Outdated UI selectors in `workspace.live.spec.js` and `ingestion.live.spec.js` were updated to match modern terminology (`"Ready to use"`, `"Idea Studio"`, `"Your question"`, `#toggle-sources`, `"Originality"`/`"Ease of implementation"`/`"Potential impact"`), **but these live specs were not rerun** as part of final regression (only the 74-test non-live suite ran alongside targeted live browser verifications for Saved Ideas (`live_verify_13.mjs`, 0 AI calls), Task 17B/17C conversation management, and Task 18 presentation scenarios against Ollama `qwen3:8b`).
 
 ## Frontend file inventory
 

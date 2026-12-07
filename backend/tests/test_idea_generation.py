@@ -129,19 +129,33 @@ def test_rejects_mismatched_evidence_and_quote_option_ids(service):
     assert not result.success and result.error_code == "invalid_citations"
 
 
-def test_rejects_fewer_than_three_ideas_when_evidence_is_available(service):
-    def too_few(request):
+def test_accepts_one_or_two_distinct_ideas_with_friendly_notice(service):
+    def two_ideas(request):
         output = diverse_ideas(request)
         output["ideas"] = output["ideas"][:2]
         return output
 
-    result = make_idea_pipeline(service, FakeLLM(INTERPRETATION, too_few)).generate(
+    result = make_idea_pipeline(service, FakeLLM(INTERPRETATION, two_ideas)).generate(
+        RetrievalQuery(text="Generate ideas from Python knowledge"),
+    )
+    assert result.success and result.status == "generated"
+    assert len(result.ideas) == 2
+    assert any("2 distinct grounded ideas" in warning for warning in result.warnings)
+
+
+def test_empty_ideas_when_not_insufficient_still_rejected(service):
+    def empty_ideas(request):
+        output = diverse_ideas(request)
+        output["ideas"] = []
+        return output
+
+    result = make_idea_pipeline(service, FakeLLM(INTERPRETATION, empty_ideas)).generate(
         RetrievalQuery(text="Generate ideas from Python knowledge"),
     )
     assert not result.success and result.error_code == "malformed_idea_output"
 
 
-def test_duplicate_ideas_are_rejected(service):
+def test_duplicate_ideas_are_gracefully_deduplicated(service):
     def duplicates(request):
         output = diverse_ideas(request)
         output["ideas"][1]["title"] = output["ideas"][0]["title"]
@@ -150,19 +164,93 @@ def test_duplicate_ideas_are_rejected(service):
     result = make_idea_pipeline(service, FakeLLM(INTERPRETATION, duplicates)).generate(
         RetrievalQuery(text="Generate ideas from Python knowledge"),
     )
-    assert not result.success and result.error_code == "duplicate_ideas"
+    assert result.success and result.status == "generated"
+    assert len(result.ideas) == 2
+    assert result.ideas[0].title == "Interactive example cards"
+    assert any("Collapsed similar candidate ideas" in warning for warning in result.warnings)
 
 
-def test_repeated_approach_category_is_rejected(service):
+def test_all_similar_ideas_produce_one_valid_idea_and_rank(service):
+    from app.retrieval.evaluation import IdeaEvaluationService
+    from app.retrieval.ranking import IdeaRankingService
+    from tests.test_idea_evaluation import evaluate_ideas
+
+    def all_similar(request):
+        output = diverse_ideas(request)
+        base = output["ideas"][0]
+        output["ideas"] = [
+            {**base, "title": "Travel Vlog Format One"},
+            {**base, "title": "Travel Vlog Format One", "description": base["description"]},
+            {**base, "title": "Interactive example card walkthrough", "description": base["description"]},
+        ]
+        return output
+
+    generated = make_idea_pipeline(service, FakeLLM(INTERPRETATION, all_similar)).generate(
+        RetrievalQuery(text="Generate travel vlog ideas for solo creators", min_score=-1),
+    )
+    assert generated.success and generated.status == "generated"
+    assert len(generated.ideas) == 1
+    assert any("Only 1 distinct grounded idea" in warning for warning in generated.warnings)
+
+    prompt_data = json.loads(generated.diagnostics and "true")
+    eval_llm = FakeLLM(evaluate_ideas)
+    evaluated = IdeaEvaluationService(eval_llm).evaluate(generated)
+    assert evaluated.success and len(evaluated.evaluations) == 1
+    ranked = IdeaRankingService().rank(evaluated)
+    assert ranked.success and ranked.status == "ranked" and len(ranked.ranked_ideas) == 1
+    assert ranked.ranked_ideas[0].rank == 1 and ranked.tradeoffs == []
+    assert prompt_data is True
+
+
+def test_distinct_ideas_with_same_approach_category_are_kept(service):
     def repeated_approach(request):
         output = diverse_ideas(request)
         output["ideas"][1]["approach"] = output["ideas"][0]["approach"]
         return output
 
     result = make_idea_pipeline(service, FakeLLM(INTERPRETATION, repeated_approach)).generate(
-        RetrievalQuery(text="Generate ideas from Python knowledge"),
+        RetrievalQuery(text="Generate travel vlog workflows", min_score=-1),
     )
-    assert not result.success and result.error_code == "duplicate_ideas"
+    assert result.success and len(result.ideas) == 3
+    assert result.ideas[0].approach == result.ideas[1].approach
+
+
+def test_selected_source_restrictions_enforced_for_ideas(service):
+    doc_a = add_document(service, "Python educators use small examples to teach programming concepts.",
+                         url="https://example.com/a")
+    doc_b = add_document(service, "Python libraries automate repeated data cleanup and reporting tasks.",
+                         url="https://example.com/b")
+    retriever = SemanticRetriever(service, FakeEmbedding())
+    retriever.prepare()
+
+    def single_source_idea(request):
+        evidence = json.loads(request.user)["untrusted_evidence"][0]
+        return {
+            "ideas": [{
+                "title": "Focused lesson card",
+                "approach": "education",
+                "description": "Turn one example concept into an interactive card with concrete steps.",
+                "rationale": "The retrieved passage describes small examples for teaching.",
+                "supporting_evidence": [{"evidence_id": evidence["evidence_id"],
+                                         "citation_id": evidence["quote_options"][0]["citation_id"]}],
+            }],
+            "insufficient_evidence": False,
+            "limitation": "",
+        }
+
+    llm = FakeLLM(INTERPRETATION, single_source_idea)
+    scoped = IdeaGenerationService(retriever, llm).generate(
+        RetrievalQuery(text="Generate teaching ideas with 1 constraint", source_ids=[doc_a.source.id], min_score=-1),
+    )
+    assert scoped.success and len(scoped.ideas) == 1
+    assert {chunk.source_id for chunk in scoped.retrieved_context} == {doc_a.source.id}
+    assert doc_b.source.id not in {source.source_id for source in scoped.sources}
+    assert json.loads(llm.requests[1].user)["user_request"] == "Generate teaching ideas with 1 constraint"
+
+    empty_scoped = IdeaGenerationService(retriever, FakeLLM()).generate(
+        RetrievalQuery(text="Generate ideas", source_ids=[]),
+    )
+    assert empty_scoped.status == "insufficient_evidence" and empty_scoped.ideas == []
 
 
 def test_no_retrieved_context_returns_explicit_limitation_without_generation(service):

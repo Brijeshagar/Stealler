@@ -230,7 +230,7 @@ textarea::placeholder { color: #a99cb9; }
 .message-copy { font-size: 15px; overflow-wrap: anywhere; line-height: 1.75; color: #ebe4f2; }
 .message-copy p + p, .message-copy h4 { margin-top: 14px; }
 .message-copy h4 { font-size: 16px; font-weight: 600; }
-.message-copy ul { padding-left: 20px; }
+.message-copy ul, .message-copy ol { padding-left: 22px; margin: 10px 0; display: grid; gap: 6px; }
 .message-copy pre { overflow-x: auto; background: #110d19; padding: 14px; border: 1px solid var(--border); border-radius: 8px; }
 .citation { display: inline-flex; align-items: center; background: #a47cda24; border: 1px solid #ba9bdb44; color: #dcc5fa; font-size: 12px; font-weight: 600; padding: 1px 6px; margin: 0 2px; border-radius: 5px; vertical-align: baseline; line-height: 1.45; }
 .citation:hover { background: #a47cda44; }

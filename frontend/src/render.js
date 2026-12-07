@@ -45,16 +45,64 @@ function inline(text, references) {
   }).join('');
 }
 
+function renderTextBlock(lines, references) {
+  const tokens = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      tokens.push({ type: 'html', html: `<h4>${inline(heading[1], references)}</h4>` });
+      index += 1;
+      continue;
+    }
+    if (/^[-*]\s+/.test(line)) {
+      const items = [];
+      while (index < lines.length && /^[-*]\s+/.test(lines[index])) {
+        items.push(`<li>${inline(lines[index].replace(/^[-*]\s+/, ''), references)}</li>`);
+        index += 1;
+      }
+      tokens.push({ type: 'ul', items });
+      continue;
+    }
+    if (/^\d+[.)]\s+/.test(line)) {
+      const items = [];
+      while (index < lines.length && /^\d+[.)]\s+/.test(lines[index])) {
+        const match = /^(\d+)[.)]\s+([\s\S]*)$/.exec(lines[index]);
+        items.push(`<li value="${escape(match[1])}">${inline(match[2], references)}</li>`);
+        index += 1;
+      }
+      tokens.push({ type: 'ol', items });
+      continue;
+    }
+    const paraLines = [];
+    while (index < lines.length && !/^#{1,6}\s+/.test(lines[index]) && !/^[-*]\s+/.test(lines[index]) && !/^\d+[.)]\s+/.test(lines[index])) {
+      paraLines.push(lines[index]);
+      index += 1;
+    }
+    tokens.push({ type: 'html', html: `<p>${inline(paraLines.join('\n'), references).replaceAll('\n', '<br>')}</p>` });
+  }
+  return tokens;
+}
+
 export function markdown(text, sources = []) {
   const references = new Set(sources.map((source) => source.evidence_id));
   return text.split(/(```[^\n]*\n[\s\S]*?```)/g).map((section) => {
     if (section.startsWith('```')) return `<pre><code>${escape(section.replace(/^```[^\n]*\n/, '').replace(/```$/, ''))}</code></pre>`;
-    return section.split(/\n\s*\n/).filter(Boolean).map((paragraph) => {
-      const heading = /^#{1,6} (.*)$/.exec(paragraph);
-      if (heading) return `<h4>${inline(heading[1], references)}</h4>`;
-      if (paragraph.split('\n').every((line) => /^[-*] /.test(line))) return `<ul>${paragraph.split('\n').map((line) => `<li>${inline(line.slice(2), references)}</li>`).join('')}</ul>`;
-      return `<p>${inline(paragraph, references).replaceAll('\n', '<br>')}</p>`;
-    }).join('');
+    const rawTokens = section
+      .split(/\n\s*\n/)
+      .filter((paragraph) => paragraph.trim())
+      .flatMap((paragraph) => renderTextBlock(paragraph.split('\n'), references));
+    const merged = [];
+    for (const token of rawTokens) {
+      const prev = merged[merged.length - 1];
+      if ((token.type === 'ol' || token.type === 'ul') && prev?.type === token.type) {
+        prev.items.push(...token.items);
+      } else {
+        merged.push(token.type === 'html' ? token : { type: token.type, items: [...token.items] });
+      }
+    }
+    return merged.map((token) => (token.type === 'html' ? token.html : `<${token.type}>${token.items.join('')}</${token.type}>`)).join('');
   }).join('');
 }
 
@@ -123,7 +171,7 @@ export function contextPanel(result, mode) {
 
 export function rankingPanel(result, mode) {
   if (!result || mode !== 'ideas') return `<div class="ranking-empty"><div class="empty-bars" aria-hidden="true"><span></span><span></span><span></span></div><h3>Good ideas deserve a closer look.</h3><p>Ask Idea Studio to compare originality, ease of implementation,<br>and potential impact—with the evidence behind each option.</p></div>`;
-  if (!result.ranked_ideas.length) return `<div class="ranking-empty"><h3>No ranked ideas yet.</h3><p>${result.status === 'insufficient_evidence' ? 'Not enough relevant knowledge was found to generate grounded ideas.' : 'This request did not return ranked ideas.'}</p></div>`;
+  if (!result.ranked_ideas.length) return `<div class="ranking-empty"><h3>No ranked ideas yet.</h3><p>${result.status === 'insufficient_evidence' ? 'Your saved sources do not cover enough specific details for grounded ideas yet. Try selecting broader sources or adding another link.' : 'This request did not return ranked ideas.'}</p></div>`;
   return `<p class="ranking-note">${escape(result.decision_support_note)}</p><div class="idea-grid">${result.ranked_ideas.map((item, index) => `<article class="idea-card" data-testid="idea-card" data-idea-id="${escape(item.idea_id || '')}" data-idea-index="${index}">
     <div class="idea-topline"><span class="rank-badge">#${escape(item.rank)}</span><span class="eyebrow">${escape(item.idea.approach.replaceAll('_', ' '))}</span><div class="aggregate"><strong>${item.aggregate_score.toFixed(2)}</strong><span> / 5</span><small>Decision-support score</small></div></div>
     <h3>${escape(item.idea.title)}</h3><p class="idea-description">${escape(item.idea.description)}</p>

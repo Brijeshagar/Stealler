@@ -128,7 +128,7 @@ document.querySelector('#app').innerHTML = `
                 <span>Enter to send <span class="hint-dot">·</span> Shift + Enter for a new line</span>
                 <span id="character-count">0 / 6,000</span>
               </div>
-              <p class="privacy-note">Sending a URL fetches and saves that public source. Each question uses stored knowledge, not previous messages.</p>
+              <p class="privacy-note">Sending a URL fetches and saves that public source. Previous messages help clarify context; factual claims stay grounded in stored sources.</p>
             </div>
           </section>
 
@@ -477,8 +477,13 @@ function responseBody(turn) {
   if (!turn.result) return '<p>Your source is ready. Ask a question about it, including its topic or title. Answers still require relevant stored evidence.</p>';
   const result = turn.result;
   const insufficient = result.status === 'insufficient_evidence';
+  const ideaCount = result.ranked_ideas?.length || 0;
+  const countHeading = ideaCount === 1 ? '1 grounded idea. A clearer perspective.' : `${ideaCount} ideas. A clearer perspective.`;
+  const evalSummary = ideaCount === 1
+    ? 'This idea has been evaluated for originality, ease of implementation, and potential impact. Explore the breakdown alongside this conversation.'
+    : 'Your ideas have been evaluated for originality, ease of implementation, and potential impact. Explore the ranking alongside this conversation.';
   const content = turn.mode === 'chat' ? markdown(result.answer, result.sources) :
-    (insufficient ? `<p>Not enough relevant knowledge was found to generate grounded ideas.</p>${result.limitation ? `<p>${escape(result.limitation)}</p>` : ''}` : `<p class="idea-response-title">${result.ranked_ideas.length} ideas. A clearer perspective.</p><p>Your ideas have been evaluated for originality, ease of implementation, and potential impact. Explore the ranking alongside this conversation.</p><ol class="idea-preview">${result.ranked_ideas.map((item) => `<li value="${escape(item.rank)}"><span>${escape(item.idea.title)}</span><strong>${item.aggregate_score.toFixed(2)}<small> / 5</small></strong></li>`).join('')}</ol>`);
+    (insufficient ? `<p>Not enough relevant source detail was found to ground ideas for this request. Try broadening selected sources or adding another link.</p>${result.limitation ? `<p>${escape(result.limitation)}</p>` : ''}` : `<p class="idea-response-title">${countHeading}</p><p>${evalSummary}</p><ol class="idea-preview">${result.ranked_ideas.map((item) => `<li value="${escape(item.rank)}"><span>${escape(item.idea.title)}</span><strong>${item.aggregate_score.toFixed(2)}<small> / 5</small></strong></li>`).join('')}</ol>`);
   return `${insufficient ? '<span class="notice-label">Insufficient evidence</span>' : ''}<div class="message-copy">${content}</div>
     ${turn.mode === 'chat' ? `<details class="uncertainty"><summary>Limits & uncertainty</summary><p>${escape(result.uncertainty)}</p></details>` : ''}
     ${result.warnings.map((warning) => `<p class="warning">${escape(warning)}</p>`).join('')}

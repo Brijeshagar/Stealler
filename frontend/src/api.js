@@ -33,7 +33,7 @@ export function isResult(v, mode) {
 }
 
 const failures = {
-  duplicate_ideas: 'The generated ideas were too similar. Try asking for distinct approaches or use cases.',
+  duplicate_ideas: 'Some ideas overlapped too closely to compare cleanly. Try asking for more specific angles or adding another source.',
   llm_unavailable: 'The local AI service is unavailable. Check that Ollama is running, then try again.',
   llm_model_missing: 'The configured local model is unavailable. Check the backend model configuration.',
   embedding_unavailable: 'The retrieval model is unavailable. Check the backend’s cached embedding model.',
